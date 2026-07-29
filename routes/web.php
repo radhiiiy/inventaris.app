@@ -1,0 +1,93 @@
+<?php
+
+use App\Http\Controllers\AuthController;
+use App\Http\Controllers\BarangSearchController;
+use App\Http\Controllers\DashboardController;
+use App\Http\Controllers\GoodsDeliveryController;
+use App\Http\Controllers\GoodsReceiptController;
+use App\Http\Controllers\GoodsReturnController;
+use App\Http\Controllers\LaporanController;
+use App\Http\Controllers\PurchaseOrderController;
+use App\Http\Controllers\PurchaseRequestController;
+use App\Http\Controllers\StockController;
+use App\Http\Controllers\VendorController;
+use Illuminate\Support\Facades\Route;
+
+Route::get('/', fn () => redirect()->route('login'));
+
+Route::get('/login', [AuthController::class, 'showLogin'])->name('login');
+Route::post('/login', [AuthController::class, 'login'])->name('login.post');
+Route::post('/logout', [AuthController::class, 'logout'])->name('logout');
+
+Route::middleware('auth')->group(function () {
+
+    Route::get('/dashboard', [DashboardController::class, 'index'])->name('dashboard');
+
+    // Dropdown "Nama Barang" dengan fitur search (AJAX) - dipakai di form PR, PO, & Tambah Barang Manual
+    Route::get('/barang/search', [BarangSearchController::class, 'search'])->name('barang.search');
+
+    // Purchase Request - semua role bisa lihat (dek hanya miliknya),
+    // create dibatasi di dalam controller (admin & dek saja)
+    Route::get('/purchase-requests', [PurchaseRequestController::class, 'index'])->name('purchase-requests.index');
+    Route::get('/purchase-requests/create', [PurchaseRequestController::class, 'create'])->name('purchase-requests.create');
+    Route::post('/purchase-requests', [PurchaseRequestController::class, 'store'])->name('purchase-requests.store');
+    Route::get('/purchase-requests/{purchaseRequest}', [PurchaseRequestController::class, 'show'])->name('purchase-requests.show');
+    Route::get('/purchase-requests/{purchaseRequest}/cetak', [PurchaseRequestController::class, 'cetak'])->name('purchase-requests.cetak');
+    Route::post('/purchase-requests/{purchaseRequest}/kirim-langsung', [PurchaseRequestController::class, 'kirimLangsung'])->name('purchase-requests.kirim-langsung');
+    Route::delete('/purchase-requests/{purchaseRequest}', [PurchaseRequestController::class, 'destroy'])->name('purchase-requests.destroy');
+
+    // Approval PR: hanya role dpa, kapten, kepala_cabang
+    Route::middleware('role:dpa,kapten,kepala_cabang')->group(function () {
+        Route::post('/purchase-requests/{purchaseRequest}/approve', [PurchaseRequestController::class, 'approve'])->name('purchase-requests.approve');
+        Route::post('/purchase-requests/{purchaseRequest}/reject-approval', [PurchaseRequestController::class, 'rejectApproval'])->name('purchase-requests.reject-approval');
+        Route::post('/purchase-requests/{purchaseRequest}/revert-approval', [PurchaseRequestController::class, 'revertApproval'])->name('purchase-requests.revert-approval');
+    });
+
+    // Retur (barang lebih): dek melapor, admin/logistik/gudang menindaklanjuti
+    Route::post('/goods-deliveries/{goodsDelivery}/lapor-retur', [GoodsDeliveryController::class, 'laporRetur'])->name('goods-deliveries.lapor-retur');
+    Route::get('/returns', [GoodsReturnController::class, 'index'])->name('returns.index');
+
+    Route::middleware('role:admin,dek')->group(function(){
+        // Undo "Konfirmasi Diterima Kapal" - khusus Dek & Admin (lihat User::canRevertKonfirmasiTerima()).
+        Route::post('/goods-deliveries/{goodsDelivery}/revert-konfirmasi', [GoodsDeliveryController::class, 'revertKonfirmasi'])->name('goods-deliveries.revert-konfirmasi');
+    });
+    // Konfirmasi "Barang Sampai di Kapal": khusus Dek & Admin (lihat User::canConfirmDiterimaKapal()).
+    Route::middleware('role:admin,dek')->group(function () {
+        Route::post('/goods-deliveries/{goodsDelivery}/konfirmasi-terima', [GoodsDeliveryController::class, 'konfirmasiTerima'])->name('goods-deliveries.konfirmasi-terima');
+    });
+    // Fitur eksekusi gudang: admin, logistik, gudang (tidak bisa membuat PR, hanya melihat)
+    Route::middleware('role:admin,logistik,gudang')->group(function () {
+
+        Route::get('/purchase-orders', [PurchaseOrderController::class, 'index'])->name('purchase-orders.index');
+        Route::get('/purchase-orders/create', [PurchaseOrderController::class, 'create'])->name('purchase-orders.create');
+        Route::post('/purchase-orders', [PurchaseOrderController::class, 'store'])->name('purchase-orders.store');
+        Route::get('/purchase-orders/{purchaseOrder}', [PurchaseOrderController::class, 'show'])->name('purchase-orders.show');
+        Route::get('/purchase-orders/{purchaseOrder}/cetak', [PurchaseOrderController::class, 'cetak'])->name('purchase-orders.cetak');
+        Route::post('/purchase-orders/{purchaseOrder}/update-status', [PurchaseOrderController::class, 'updateStatus'])->name('purchase-orders.update-status');
+        Route::post('/purchase-orders/{purchaseOrder}/revert-status', [PurchaseOrderController::class, 'revertStatus'])->name('purchase-orders.revert-status');
+        Route::post('/purchase-orders/{purchaseOrder}/items/{item}/vendor', [PurchaseOrderController::class, 'updateItemVendor'])->name('purchase-orders.items.update-vendor');
+
+        Route::get('/purchase-orders/{purchaseOrder}/barang-masuk', [GoodsReceiptController::class, 'create'])->name('goods-receipts.create');
+        Route::post('/purchase-orders/{purchaseOrder}/barang-masuk', [GoodsReceiptController::class, 'store'])->name('goods-receipts.store');
+
+        // Kirim ke Kapal: pilih barang & qty (boleh sebagian/parsial, sisanya menyusul)
+        Route::get('/purchase-orders/{purchaseOrder}/kirim-ke-kapal', [GoodsDeliveryController::class, 'create'])->name('goods-deliveries.create');
+        Route::post('/purchase-orders/{purchaseOrder}/kirim-ke-kapal', [GoodsDeliveryController::class, 'store'])->name('goods-deliveries.store');
+        Route::post('/goods-deliveries/{goodsDelivery}/revert-kirim', [GoodsDeliveryController::class, 'revertKirim'])->name('goods-deliveries.revert-kirim');
+        Route::get('/goods-deliveries/{goodsDelivery}/cetak', [GoodsDeliveryController::class, 'cetak'])->name('goods-deliveries.cetak');
+
+        // Tindak lanjut retur (barang lebih) - satu langkah konfirmasi
+        Route::post('/returns/{goodsReturn}/konfirmasi', [GoodsReturnController::class, 'konfirmasi'])->name('returns.konfirmasi');
+        Route::post('/returns/{goodsReturn}/revert', [GoodsReturnController::class, 'revert'])->name('returns.revert');
+
+        Route::get('/stocks', [StockController::class, 'index'])->name('stocks.index');
+        Route::get('/stocks/create', [StockController::class, 'create'])->name('stocks.create');
+        Route::post('/stocks', [StockController::class, 'store'])->name('stocks.store');
+        Route::patch('/stocks/{stock}', [StockController::class, 'update'])->name('stocks.update');
+
+        Route::get('/vendors', [VendorController::class, 'index'])->name('vendors.index');
+        Route::post('/vendors', [VendorController::class, 'store'])->name('vendors.store');
+
+        Route::get('/laporan', [LaporanController::class, 'index'])->name('laporan.index');
+    });
+});
