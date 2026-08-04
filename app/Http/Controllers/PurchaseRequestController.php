@@ -20,6 +20,12 @@ class PurchaseRequestController extends Controller
 
         if ($user->isDek()) {
             $query->where('user_id', $user->id);
+        } else {
+            // PR yang masih draft (belum diupload) hanya boleh dilihat oleh pembuatnya sendiri -
+            // approval maupun eksekutor gudang (termasuk admin yang bukan pembuatnya) belum boleh melihat.
+            $query->where(function ($q) use ($user) {
+                $q->terkirim()->orWhere('user_id', $user->id);
+            });
         }
 
         if ($request->filled('status')) {
@@ -61,11 +67,91 @@ class PurchaseRequestController extends Controller
         return $dariUser->merge($dariPR)->unique()->sort()->values();
     }
 
+    // FITUR DRAFT SEBELUM UPLOAD: PR yang baru dibuat TIDAK langsung diupload/terlihat oleh
+    // yang mengeksekusi (approval/gudang) - tersimpan dulu sebagai draft formulir yang bisa
+    // diedit bebas oleh pembuatnya. Baru terlihat setelah pembuat PR yakin dan menekan "Upload".
     public function store(Request $request)
     {
         abort_unless(Auth::user()->canCreatePR(), 403, 'Anda tidak memiliki akses untuk membuat Purchase Request.');
 
-        $data = $request->validate([
+        $data = $this->validatePrData($request);
+
+        $pr = DB::transaction(function () use ($data) {
+            $pr = PurchaseRequest::create([
+                'user_id' => Auth::id(),
+                'kapal' => $data['kapal'],
+                'departemen' => $data['departemen'],
+                'keterangan' => $data['keterangan'] ?? null,
+                'status' => 'menunggu_diproses',
+                'submitted_at' => null, // masih draft, belum diupload
+            ]);
+
+            foreach ($data['items'] as $item) {
+                $pr->items()->create($item);
+            }
+
+            return $pr;
+        });
+
+        return redirect()->route('purchase-requests.show', $pr)
+            ->with('success', "Purchase Request {$pr->kode} disimpan sebagai draft. Periksa kembali, lalu tekan \"Upload PR\" kalau sudah yakin supaya bisa diproses.");
+    }
+
+    // Form edit - hanya bisa diakses selagi PR masih draft (belum diupload), oleh pembuatnya sendiri atau admin.
+    public function edit(PurchaseRequest $purchaseRequest)
+    {
+        $user = Auth::user();
+        abort_unless($purchaseRequest->bisaDiedit(), 409, 'PR ini sudah diupload dan tidak bisa diedit lagi.');
+        abort_unless($user->isAdmin() || $purchaseRequest->user_id === $user->id, 403);
+
+        $purchaseRequest->load('items');
+        $kapalList = $this->daftarKapalDikenal();
+
+        return view('purchase_requests.edit', compact('purchaseRequest', 'kapalList'));
+    }
+
+    // Simpan perubahan pada draft PR - tetap berstatus draft (belum diupload) setelah disimpan.
+    public function update(Request $request, PurchaseRequest $purchaseRequest)
+    {
+        $user = Auth::user();
+        abort_unless($purchaseRequest->bisaDiedit(), 409, 'PR ini sudah diupload dan tidak bisa diedit lagi.');
+        abort_unless($user->isAdmin() || $purchaseRequest->user_id === $user->id, 403);
+
+        $data = $this->validatePrData($request);
+
+        DB::transaction(function () use ($data, $purchaseRequest) {
+            $purchaseRequest->update([
+                'kapal' => $data['kapal'],
+                'departemen' => $data['departemen'],
+                'keterangan' => $data['keterangan'] ?? null,
+            ]);
+
+            $purchaseRequest->items()->delete();
+            foreach ($data['items'] as $item) {
+                $purchaseRequest->items()->create($item);
+            }
+        });
+
+        return redirect()->route('purchase-requests.show', $purchaseRequest)
+            ->with('success', "Draft Purchase Request {$purchaseRequest->kode} berhasil diperbarui.");
+    }
+
+    // Upload PR: baru setelah ini PR terlihat & bisa diproses oleh approval/eksekutor gudang.
+    public function upload(PurchaseRequest $purchaseRequest)
+    {
+        $user = Auth::user();
+        abort_unless($purchaseRequest->bisaDiedit(), 409, 'PR ini sudah diupload sebelumnya.');
+        abort_unless($user->isAdmin() || $purchaseRequest->user_id === $user->id, 403);
+
+        $purchaseRequest->update(['submitted_at' => now()]);
+
+        return redirect()->route('purchase-requests.cetak', $purchaseRequest)
+            ->with('success', "Purchase Request {$purchaseRequest->kode} berhasil diupload dan sekarang bisa diproses.");
+    }
+
+    private function validatePrData(Request $request): array
+    {
+        return $request->validate([
             'kapal' => ['required', 'string', 'max:255'],
             'departemen' => ['required', 'in:dek,mesin'],
             'keterangan' => ['nullable', 'string'],
@@ -77,31 +163,15 @@ class PurchaseRequestController extends Controller
             'items.*.satuan' => ['required', 'string', 'max:50'],
             'items.*.keterangan' => ['nullable', 'string'],
         ]);
-
-        $pr = DB::transaction(function () use ($data) {
-            $pr = PurchaseRequest::create([
-                'user_id' => Auth::id(),
-                'kapal' => $data['kapal'],
-                'departemen' => $data['departemen'],
-                'keterangan' => $data['keterangan'] ?? null,
-                'status' => 'menunggu_diproses',
-            ]);
-
-            foreach ($data['items'] as $item) {
-                $pr->items()->create($item);
-            }
-
-            return $pr;
-        });
-
-        return redirect()->route('purchase-requests.cetak', $pr)
-            ->with('success', "Purchase Request {$pr->kode} berhasil dibuat.");
     }
 
     public function show(PurchaseRequest $purchaseRequest)
     {
         $user = Auth::user();
         abort_if($user->isDek() && $purchaseRequest->user_id !== $user->id, 403);
+        // PR yang masih draft (belum diupload) hanya boleh dilihat pembuatnya sendiri / admin.
+        abort_if($purchaseRequest->isBelumDiupload() && !$user->isAdmin() && $purchaseRequest->user_id !== $user->id, 403,
+            'PR ini masih draft dan belum diupload oleh pembuatnya.');
 
         $purchaseRequest->load(['items', 'user', 'purchaseOrders.vendor', 'purchaseOrders.items.vendor', 'purchaseOrders.goodsDeliveries', 'goodsDeliveries.items']);
 
@@ -122,6 +192,7 @@ class PurchaseRequestController extends Controller
     {
         $user = Auth::user();
         abort_if($user->isDek() && $purchaseRequest->user_id !== $user->id, 403);
+        abort_if($purchaseRequest->isBelumDiupload() && !$user->isAdmin() && $purchaseRequest->user_id !== $user->id, 403);
 
         $purchaseRequest->load(['items', 'user']);
 
@@ -182,6 +253,7 @@ class PurchaseRequestController extends Controller
     {
         $user = Auth::user();
         abort_unless($user->isApprover(), 403, 'Anda tidak memiliki akses approval.');
+        abort_if($purchaseRequest->isDitolak(), 409, 'PR ini sudah ditolak dan terkunci, tidak bisa disetujui lagi.');
 
         $approval = $purchaseRequest->approvalUntukRole($user->roleApproval());
         abort_unless($approval, 404);
@@ -199,11 +271,14 @@ class PurchaseRequestController extends Controller
         return back()->with('success', "PR {$purchaseRequest->kode} disetujui sebagai {$approval->roleLabel()}.");
     }
 
-    // DPA / Kapten / Kepala Cabang: tolak approval PR
+    // DPA / Kapten / Kepala Cabang: tolak approval PR.
+    // ATURAN BARU: cukup SATU approval saja yang menolak, PR langsung dikunci (nonaktif) -
+    // tidak perlu menunggu ketiga-tiganya menolak.
     public function rejectApproval(Request $request, PurchaseRequest $purchaseRequest)
     {
         $user = Auth::user();
         abort_unless($user->isApprover(), 403, 'Anda tidak memiliki akses approval.');
+        abort_if($purchaseRequest->isDitolak(), 409, 'PR ini sudah ditolak dan terkunci sebelumnya.');
 
         $approval = $purchaseRequest->approvalUntukRole($user->roleApproval());
         abort_unless($approval, 404);
@@ -219,22 +294,21 @@ class PurchaseRequestController extends Controller
                 'diputuskan_at' => now(),
             ]);
 
-            // Kalau SEMUA approval (DPA, Kapten, Kepala Cabang) sudah menolak, PR otomatis
-            // dikunci: statusnya jadi "ditolak" sehingga tidak bisa diproses lebih lanjut
-            // (kirim langsung / buat PO / dsb) dan hanya bisa dihapus.
-            if ($purchaseRequest->fresh('approvals')->semuaApprovalDitolak()) {
-                StatusLog::catat(PurchaseRequest::class, $purchaseRequest->id, $purchaseRequest->status, 'ditolak', 'maju', 'Ditolak oleh seluruh approval (DPA, Kapten, Kepala Cabang)');
+            // Begitu ADA SATU SAJA approval yang menolak (DPA, Kapten, atau Kepala Cabang),
+            // PR otomatis langsung dikunci/nonaktif: statusnya jadi "ditolak" sehingga tidak
+            // bisa diproses lebih lanjut (kirim langsung / buat PO / dsb) dan hanya bisa dihapus.
+            $roleLabel = $approval->roleLabel();
+            StatusLog::catat(PurchaseRequest::class, $purchaseRequest->id, $purchaseRequest->status, 'ditolak', 'maju', "Ditolak oleh {$roleLabel} - PR langsung nonaktif");
 
-                $purchaseRequest->update([
-                    'status' => 'ditolak',
-                    'alasan_tolak' => 'Ditolak oleh seluruh approval (DPA, Kapten, Kepala Cabang).',
-                    'ditolak_oleh' => $user->id,
-                    'ditolak_at' => now(),
-                ]);
-            }
+            $purchaseRequest->update([
+                'status' => 'ditolak',
+                'alasan_tolak' => "Ditolak oleh {$roleLabel}: {$data['catatan']}",
+                'ditolak_oleh' => $user->id,
+                'ditolak_at' => now(),
+            ]);
         });
 
-        return back()->with('success', "PR {$purchaseRequest->kode} ditolak sebagai {$approval->roleLabel()}.");
+        return back()->with('success', "PR {$purchaseRequest->kode} ditolak sebagai {$approval->roleLabel()}. PR langsung dinonaktifkan.");
     }
 
     // DPA / Kapten / Kepala Cabang: kembalikan keputusan approval jika salah pencet
@@ -278,8 +352,14 @@ class PurchaseRequestController extends Controller
     public function destroy(PurchaseRequest $purchaseRequest)
     {
         $user = Auth::user();
-        abort_unless($user->canExecuteWarehouseFlow(), 403);
-        abort_unless($purchaseRequest->bisaDihapus(), 409, 'Purchase Request ini hanya bisa dihapus setelah ditolak oleh SEMUA approval (DPA, Kapten, Kepala Cabang).');
+
+        // Draft yang belum diupload boleh dihapus langsung oleh pembuatnya sendiri / admin.
+        $bolehHapusDraft = $purchaseRequest->isBelumDiupload() && ($user->isAdmin() || $purchaseRequest->user_id === $user->id);
+
+        if (!$bolehHapusDraft) {
+            abort_unless($user->canExecuteWarehouseFlow(), 403);
+            abort_unless($purchaseRequest->bisaDihapus(), 409, 'Purchase Request ini hanya bisa dihapus setelah ditolak oleh salah satu approval, atau selagi masih draft (belum diupload).');
+        }
 
         $kode = $purchaseRequest->kode;
 

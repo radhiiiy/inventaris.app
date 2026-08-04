@@ -112,10 +112,12 @@ class PurchaseOrder extends Model
         return $this->items->every(fn ($item) => $item->sudahLengkapTerkirim());
     }
 
-    // Masih ada surat jalan yang sudah dikirim tapi belum dikonfirmasi diterima kapal
+    // Masih ada surat jalan yang sudah dikirim tapi belum diapprove konfirmasi diterima kapal
+    // (baik yang belum diupload Surat Jalannya sama sekali, maupun yang sudah diupload tapi
+    // masih menunggu approval).
     public function adaPengirimanBelumDikonfirmasi(): bool
     {
-        return $this->goodsDeliveries->contains(fn ($gd) => $gd->status === 'dikirim_ke_kapal');
+        return $this->goodsDeliveries->contains(fn ($gd) => in_array($gd->status, ['dikirim_ke_kapal', 'menunggu_konfirmasi']));
     }
 
     // PO ini butuh reminder (perlu perhatian): ada item yang masih menunggu vendor,

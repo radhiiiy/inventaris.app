@@ -97,7 +97,10 @@ class PurchaseOrderController extends Controller
                 "PO tidak bisa dibuat. PR {$prUntukDicek->kode} belum disetujui lengkap oleh DPA, Kapten, dan Kepala Cabang ({$prUntukDicek->ringkasanApproval()}).");
         }
 
-        $po = DB::transaction(function () use ($data, $purchaseRequestId) {
+        // FITUR BARU: kalau item yang diinput berasal dari vendor yang berbeda-beda, PO otomatis
+        // DIPISAH menjadi beberapa dokumen/surat PO terpisah - satu surat PO per vendor (barang
+        // yang belum ditentukan vendornya/pending juga dikelompokkan jadi satu PO Pending tersendiri).
+        $pos = DB::transaction(function () use ($data, $purchaseRequestId) {
             // Vendor boleh diketik bebas (kalau belum ada di daftar, otomatis dibuatkan vendor baru).
             // Vendor juga boleh dikosongkan dulu -> item berstatus "Pending Vendor" dan bisa dilengkapi kemudian.
             $vendorCache = [];
@@ -112,38 +115,43 @@ class PurchaseOrderController extends Controller
                 return $vendorCache[$nama];
             };
 
-            $vendorIds = collect($data['items'])->map(fn ($item) => $resolveVendor($item['vendor'] ?? null));
+            // Kelompokkan item per nama vendor (item tanpa vendor masuk grup "" / pending).
+            $grup = collect($data['items'])->groupBy(fn ($item) => trim((string) ($item['vendor'] ?? '')));
 
-            // vendor utama PO = vendor item pertama yang sudah diketahui (dipakai untuk ringkasan/label saja;
-            // vendor sebenarnya tetap dicatat per item karena satu PO bisa lintas vendor & ada yang masih pending)
-            $vendorUtamaId = $vendorIds->filter()->first();
+            $pos = collect();
 
-            $po = PurchaseOrder::create([
-                'purchase_request_id' => $purchaseRequestId,
-                'vendor_id' => $vendorUtamaId,
-                'dibuat_oleh' => Auth::id(),
-                'status' => 'dibuat',
-                'catatan' => $data['catatan'] ?? null,
-            ]);
+            foreach ($grup as $namaVendor => $itemsVendorIni) {
+                $vendorId = $resolveVendor($namaVendor);
 
-            foreach ($data['items'] as $i => $item) {
-                $po->items()->create([
-                    'vendor_id' => $vendorIds[$i],
-                    'nama_barang' => $item['nama_barang'],
-                    'part_number' => $item['part_number'] ?? null,
-                    'qty' => $item['qty'],
-                    'satuan' => $item['satuan'],
-                    'harga_satuan' => $item['harga_satuan'] ?? 0,
+                $po = PurchaseOrder::create([
+                    'purchase_request_id' => $purchaseRequestId,
+                    'vendor_id' => $vendorId,
+                    'dibuat_oleh' => Auth::id(),
+                    'status' => 'dibuat',
+                    'catatan' => $data['catatan'] ?? null,
                 ]);
+
+                foreach ($itemsVendorIni as $item) {
+                    $po->items()->create([
+                        'vendor_id' => $vendorId,
+                        'nama_barang' => $item['nama_barang'],
+                        'part_number' => $item['part_number'] ?? null,
+                        'qty' => $item['qty'],
+                        'satuan' => $item['satuan'],
+                        'harga_satuan' => $item['harga_satuan'] ?? 0,
+                    ]);
+                }
+
+                $pos->push($po);
             }
 
             if ($purchaseRequestId) {
-                $po->purchaseRequest()->update(['status' => 'diproses']);
+                PurchaseOrder::find($pos->first()->id)->purchaseRequest()->update(['status' => 'diproses']);
 
                 foreach ($data['items'] as $item) {
                     // Dicocokkan pakai nama_barang + part_number - beberapa item PR bisa punya
                     // nama yang sama dengan part number berbeda (part number boleh kosong).
-                    $prItem = $po->purchaseRequest->items()
+                    $prItem = PurchaseRequest::find($purchaseRequestId)->items()
                         ->where('nama_barang', $item['nama_barang'])
                         ->where('part_number', \App\Models\Stock::normalizePartNumber($item['part_number'] ?? null))
                         ->first();
@@ -153,9 +161,16 @@ class PurchaseOrderController extends Controller
                 }
             }
 
-            return $po;
+            return $pos;
         });
 
+        if ($pos->count() > 1) {
+            $daftarKode = $pos->map(fn ($po) => $po->kode . ' (' . ($po->vendor->nama ?? 'Pending Vendor') . ')')->implode(', ');
+            return redirect()->route('purchase-orders.show', $pos->first())
+                ->with('success', "Vendor berbeda-beda terdeteksi, {$pos->count()} Purchase Order terpisah berhasil dibuat: {$daftarKode}. Cetak masing-masing dari halaman detailnya.");
+        }
+
+        $po = $pos->first();
         $pesan = $purchaseRequestId
             ? "Purchase Order {$po->kode} berhasil dibuat dan dikirim ke vendor."
             : "Purchase Order Langsung {$po->kode} berhasil dibuat (tanpa PR, untuk mengisi stok gudang).";
@@ -200,6 +215,22 @@ class PurchaseOrderController extends Controller
         }
 
         return back()->with('success', $pesan);
+    }
+
+    // FITUR BARU: harga satuan PO bisa diedit kapan saja (harga sewaktu-waktu bisa berubah),
+    // lalu PO bisa dicetak ulang (reprint) dengan harga terbaru lewat tombol "Cetak PO" yang sudah ada.
+    public function updateItemHarga(Request $request, PurchaseOrder $purchaseOrder, PurchaseOrderItem $item)
+    {
+        abort_unless(Auth::user()->canExecuteWarehouseFlow(), 403);
+        abort_unless($item->purchase_order_id === $purchaseOrder->id, 404);
+
+        $data = $request->validate([
+            'harga_satuan' => ['required', 'numeric', 'min:0'],
+        ]);
+
+        $item->update(['harga_satuan' => $data['harga_satuan']]);
+
+        return back()->with('success', "Harga satuan \"{$item->nama_barang}\" berhasil diperbarui menjadi Rp " . number_format($data['harga_satuan'], 0, ',', '.') . '. Silakan cetak ulang PO kalau perlu.');
     }
 
     public function show(PurchaseOrder $purchaseOrder)

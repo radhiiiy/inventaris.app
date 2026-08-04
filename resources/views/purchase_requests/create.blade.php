@@ -3,7 +3,7 @@
 
 @section('content')
 <h4 class="mb-4">Buat Purchase Request Baru</h4>
-<p class="text-muted">Isi Surat Permintaan Barang di bawah ini. PR akan berstatus <strong>Menunggu Diproses</strong> setelah dikirim.</p>
+<p class="text-muted">Isi Surat Permintaan Barang di bawah ini. PR akan tersimpan sebagai <strong>Draft</strong> dulu (belum terlihat oleh approval/gudang) - Anda bisa mengeceknya kembali dan mengedit sebelum menekan tombol <strong>Upload PR</strong>.</p>
 
 <form method="POST" action="{{ route('purchase-requests.store') }}" id="prForm">
     @csrf
@@ -67,7 +67,7 @@
     </div>
 
     <div class="mt-3">
-        <button class="btn btn-primary"><i class="bi bi-send"></i> Kirim Purchase Request</button>
+        <button class="btn btn-primary"><i class="bi bi-save"></i> Simpan sebagai Draft</button>
         <a href="{{ route('purchase-requests.index') }}" class="btn btn-outline-secondary">Batal</a>
     </div>
 </form>

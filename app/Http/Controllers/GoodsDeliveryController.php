@@ -150,37 +150,93 @@ class GoodsDeliveryController extends Controller
         return view('goods_deliveries.cetak', compact('goodsDelivery'));
     }
 
-    // Konfirmasi barang diterima kapal. PR & PO terkait baru dianggap benar-benar SELESAI
-    // (masuk Draft/Laporan) jika SEMUA item sudah lengkap terkirim & semua surat jalan sudah dikonfirmasi.
-    // Jika masih ada barang yang kurang lengkap, PR/PO tetap berstatus "diproses" dan akan terus
-    // ditandai dengan reminder sampai benar-benar lengkap.
+    // FITUR BARU - LANGKAH 1: pembuat PR (dek, di kapal) & admin upload foto/scan Surat Jalan
+    // yang SUDAH DITANDATANGANI sebagai bukti barang sampai di kapal. Setelah diupload, statusnya
+    // "menunggu_konfirmasi" - masih menunggu approval (DPA/Kapten/Kepala Cabang/admin) memeriksa &
+    // menyetujui sebelum benar-benar dianggap "Diterima Kapal".
     //
-    // ATURAN BARU: konfirmasi "barang sudah sampai di kapal" hanya boleh dilakukan setelah
-    // SELURUH barang pada PR terkait (dari semua PO / semua vendor / kirim langsung) sudah
-    // terkirim ke kapal - tidak boleh dikonfirmasi kalau baru sebagian barang yang terkirim.
-    public function konfirmasiTerima(GoodsDelivery $goodsDelivery)
+    // ATURAN (tetap sama seperti sebelumnya): upload baru boleh dilakukan setelah SELURUH barang
+    // pada PR terkait (dari semua PO / semua vendor / kirim langsung) sudah terkirim ke kapal.
+    public function uploadSuratJalan(Request $request, GoodsDelivery $goodsDelivery)
     {
         $user = Auth::user();
-        abort_unless($user->canConfirmDiterimaKapal(), 403);
-        abort_if($goodsDelivery->status !== 'dikirim_ke_kapal', 403);
+        abort_unless($user->canUploadSuratJalanTerima(), 403);
+        abort_if($goodsDelivery->status !== 'dikirim_ke_kapal', 403, 'Surat Jalan ini sudah diupload / sudah diproses sebelumnya.');
 
         $purchaseRequest = $goodsDelivery->purchaseRequest()
             ->with(['items', 'purchaseOrders.items'])
             ->first();
 
         abort_if($user->isDek() && $purchaseRequest && $purchaseRequest->user_id !== $user->id, 403,
-            'Anda hanya bisa mengonfirmasi barang sampai kapal untuk Purchase Request milik Anda sendiri.');
+            'Anda hanya bisa mengupload Surat Jalan untuk Purchase Request milik Anda sendiri.');
 
         if ($purchaseRequest && !$purchaseRequest->semuaBarangSudahTerkirim()) {
-            return back()->with('error', 'Konfirmasi belum bisa dilakukan. Masih ada barang lain pada Purchase Request '
-                . $purchaseRequest->kode . ' yang belum terkirim ke kapal. Konfirmasi "Barang Sampai di Kapal" baru bisa '
+            return back()->with('error', 'Upload belum bisa dilakukan. Masih ada barang lain pada Purchase Request '
+                . $purchaseRequest->kode . ' yang belum terkirim ke kapal. Upload Surat Jalan bertanda tangan baru bisa '
                 . 'dilakukan setelah SEMUA barang pada PR ini terkirim semua.');
         }
 
-        DB::transaction(function () use ($goodsDelivery) {
+        $data = $request->validate([
+            'surat_jalan' => ['required', 'file', 'mimes:pdf,jpg,jpeg,png', 'max:5120'],
+        ]);
+
+        $path = $data['surat_jalan']->store('surat-jalan-ttd', 'public');
+
+        $goodsDelivery->update([
+            'surat_jalan_path' => $path,
+            'status' => 'menunggu_konfirmasi',
+            'diupload_oleh' => $user->id,
+            'diupload_at' => now(),
+        ]);
+
+        StatusLog::catat(GoodsDelivery::class, $goodsDelivery->id, 'dikirim_ke_kapal', 'menunggu_konfirmasi', 'maju', 'Surat Jalan bertanda tangan diupload, menunggu approval konfirmasi diterima kapal');
+
+        return back()->with('success', 'Surat Jalan bertanda tangan berhasil diupload. Menunggu approval konfirmasi "Diterima Kapal" dari DPA/Kapten/Kepala Cabang/admin.');
+    }
+
+    // Batalkan upload Surat Jalan kalau salah upload - hanya bisa selama masih "menunggu_konfirmasi"
+    // (belum diapprove). Dilakukan oleh pengupload sendiri (dek pemilik PR) atau admin.
+    public function batalUpload(GoodsDelivery $goodsDelivery)
+    {
+        $user = Auth::user();
+        abort_unless($user->canUploadSuratJalanTerima(), 403);
+        abort_if($goodsDelivery->status !== 'menunggu_konfirmasi', 409, 'Surat Jalan ini tidak dalam status menunggu konfirmasi.');
+
+        $purchaseRequest = $goodsDelivery->purchaseRequest()->first();
+        abort_if($user->isDek() && $purchaseRequest && $purchaseRequest->user_id !== $user->id, 403);
+
+        if ($goodsDelivery->surat_jalan_path) {
+            \Illuminate\Support\Facades\Storage::disk('public')->delete($goodsDelivery->surat_jalan_path);
+        }
+
+        $goodsDelivery->update([
+            'surat_jalan_path' => null,
+            'status' => 'dikirim_ke_kapal',
+            'diupload_oleh' => null,
+            'diupload_at' => null,
+        ]);
+
+        return back()->with('success', 'Upload Surat Jalan dibatalkan. Silakan upload ulang dokumen yang benar.');
+    }
+
+    // FITUR BARU - LANGKAH 2: akun approval (DPA/Kapten/Kepala Cabang) atau admin memeriksa
+    // Surat Jalan bertanda tangan yang sudah diupload, lalu meng-APPROVE konfirmasi "Diterima
+    // Kapal". Setelah ini baru PR & PO terkait dianggap benar-benar SELESAI (masuk Draft/Laporan)
+    // jika SEMUA item sudah lengkap terkirim & semua surat jalan sudah dikonfirmasi.
+    public function approveKonfirmasi(GoodsDelivery $goodsDelivery)
+    {
+        $user = Auth::user();
+        abort_unless($user->canApproveKonfirmasiTerima(), 403);
+        abort_if($goodsDelivery->status !== 'menunggu_konfirmasi', 403,
+            'Konfirmasi ini belum bisa diapprove - Surat Jalan bertanda tangan belum diupload oleh pembuat PR.');
+
+        DB::transaction(function () use ($goodsDelivery, $user) {
+            StatusLog::catat(GoodsDelivery::class, $goodsDelivery->id, 'menunggu_konfirmasi', 'selesai', 'maju', "Konfirmasi diterima kapal diapprove oleh {$user->name}");
+
             $goodsDelivery->update([
                 'status' => 'selesai',
                 'diterima_at' => now(),
+                'disetujui_oleh' => $user->id,
             ]);
 
             $pr = $goodsDelivery->purchaseRequest()->first();
@@ -210,8 +266,8 @@ class GoodsDeliveryController extends Controller
             || $goodsDelivery->purchaseOrder()->first()?->fresh()->isDraft();
 
         $pesan = $sudahLengkap
-            ? 'Barang telah dikonfirmasi diterima oleh kapal. Semua barang lengkap, PR & PO terkait diarsipkan ke Draft.'
-            : 'Barang pada surat jalan ini telah dikonfirmasi diterima kapal. Namun masih ada barang lain yang belum lengkap terkirim, PR/PO masih berjalan dengan reminder.';
+            ? 'Konfirmasi "Diterima Kapal" diapprove. Semua barang lengkap, PR & PO terkait diarsipkan ke Draft.'
+            : 'Konfirmasi "Diterima Kapal" pada surat jalan ini diapprove. Namun masih ada barang lain yang belum lengkap terkirim, PR/PO masih berjalan dengan reminder.';
 
         return back()->with('success', $pesan);
     }
@@ -256,18 +312,20 @@ class GoodsDeliveryController extends Controller
             ->with('success', 'Pengiriman ke kapal berhasil dibatalkan (undo). Stok & qty terkirim sudah dikembalikan seperti semula.');
     }
 
-    // Kembalikan aksi "Konfirmasi Diterima Kapal" kalau salah pencet - PR/PO terkait yang
-    // sempat diarsipkan ke Draft dikembalikan lagi ke status berjalan.
+    // Kembalikan aksi "Approve Konfirmasi Diterima Kapal" kalau salah pencet - PR/PO terkait yang
+    // sempat diarsipkan ke Draft dikembalikan lagi ke status berjalan. Dikembalikan ke
+    // "menunggu_konfirmasi" (bukan ke "dikirim_ke_kapal") karena Surat Jalan bertanda tangan
+    // yang sudah diupload tetap tersimpan sebagai bukti.
     public function revertKonfirmasi(GoodsDelivery $goodsDelivery)
     {
-        // Khusus Dek & Admin - lihat User::canRevertKonfirmasiTerima().
+        // Khusus akun approval (DPA/Kapten/Kepala Cabang) & admin - lihat User::canRevertKonfirmasiTerima().
         abort_unless(Auth::user()->canRevertKonfirmasiTerima(), 403);
-        abort_unless($goodsDelivery->status === 'selesai', 409, 'Pengiriman ini belum dikonfirmasi diterima kapal.');
+        abort_unless($goodsDelivery->status === 'selesai', 409, 'Pengiriman ini belum diapprove konfirmasi diterima kapal.');
 
         DB::transaction(function () use ($goodsDelivery) {
-            StatusLog::catat(GoodsDelivery::class, $goodsDelivery->id, $goodsDelivery->status, 'dikirim_ke_kapal', 'revert', 'Undo konfirmasi diterima kapal');
+            StatusLog::catat(GoodsDelivery::class, $goodsDelivery->id, $goodsDelivery->status, 'menunggu_konfirmasi', 'revert', 'Undo approve konfirmasi diterima kapal');
 
-            $goodsDelivery->update(['status' => 'dikirim_ke_kapal', 'diterima_at' => null]);
+            $goodsDelivery->update(['status' => 'menunggu_konfirmasi', 'diterima_at' => null, 'disetujui_oleh' => null]);
 
             $po = $goodsDelivery->purchase_order_id ? $goodsDelivery->purchaseOrder()->first() : null;
             if ($po && $po->isDraft()) {
@@ -280,7 +338,7 @@ class GoodsDeliveryController extends Controller
             }
         });
 
-        return back()->with('success', 'Konfirmasi "Diterima Kapal" dibatalkan (undo). PR/PO terkait dikembalikan ke status berjalan.');
+        return back()->with('success', 'Approve konfirmasi "Diterima Kapal" dibatalkan (undo). PR/PO terkait dikembalikan ke status berjalan.');
     }
 
     // Fitur Retur: dilaporkan akun Dek (di kapal) atau Admin, dipakai ketika barang yang

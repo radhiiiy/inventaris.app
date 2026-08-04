@@ -8,16 +8,41 @@
         <a href="{{ route('purchase-requests.cetak', $purchaseRequest) }}" target="_blank" class="btn btn-sm btn-outline-secondary">
             <i class="bi bi-printer"></i> Cetak PR
         </a>
+        @if($purchaseRequest->bisaDiedit() && (auth()->user()->isAdmin() || $purchaseRequest->user_id === auth()->id()))
+            <a href="{{ route('purchase-requests.edit', $purchaseRequest) }}" class="btn btn-sm btn-outline-primary">
+                <i class="bi bi-pencil"></i> Edit Draft
+            </a>
+            <form method="POST" action="{{ route('purchase-requests.upload', $purchaseRequest) }}" class="d-inline"
+                onsubmit="return confirm('Upload PR ini sekarang? Setelah diupload, PR akan terlihat oleh approval/eksekutor dan tidak bisa diedit lagi.');">
+                @csrf
+                <button type="submit" class="btn btn-sm btn-primary"><i class="bi bi-cloud-upload"></i> Upload PR</button>
+            </form>
+        @endif
         @if(auth()->user()->canExecuteWarehouseFlow() && $purchaseRequest->bisaDihapus())
             <form method="POST" action="{{ route('purchase-requests.destroy', $purchaseRequest) }}" class="d-inline" onsubmit="return confirm('Yakin hapus Purchase Request {{ $purchaseRequest->kode }}? Tindakan ini tidak bisa dibatalkan.');">
                 @csrf
                 @method('DELETE')
                 <button type="submit" class="btn btn-sm btn-outline-danger"><i class="bi bi-trash"></i> Hapus PR</button>
             </form>
+        @elseif($purchaseRequest->isBelumDiupload() && (auth()->user()->isAdmin() || $purchaseRequest->user_id === auth()->id()))
+            {{-- Draft (belum diupload) boleh langsung dihapus oleh pembuatnya sendiri / admin, tanpa perlu menunggu ditolak approval --}}
+            <form method="POST" action="{{ route('purchase-requests.destroy', $purchaseRequest) }}" class="d-inline" onsubmit="return confirm('Yakin hapus draft Purchase Request {{ $purchaseRequest->kode }}? Tindakan ini tidak bisa dibatalkan.');">
+                @csrf
+                @method('DELETE')
+                <button type="submit" class="btn btn-sm btn-outline-danger"><i class="bi bi-trash"></i> Hapus Draft</button>
+            </form>
         @endif
         <span class="badge bg-{{ $purchaseRequest->statusBadge() }} fs-6">{{ $purchaseRequest->statusLabel() }}</span>
     </div>
 </div>
+
+@if($purchaseRequest->isBelumDiupload())
+<div class="alert alert-secondary">
+    <i class="bi bi-pencil-square"></i> <strong>PR ini masih Draft (belum diupload).</strong>
+    Belum terlihat oleh approval maupun yang mengeksekusi gudang. Periksa kembali datanya, edit kalau perlu,
+    lalu tekan tombol <strong>Upload PR</strong> di atas kalau sudah yakin.
+</div>
+@endif
 
 @if($purchaseRequest->butuhReminder())
 <div class="alert alert-danger">
@@ -28,10 +53,10 @@
 
 @if($purchaseRequest->isDitolak())
 <div class="alert alert-danger">
-    <strong><i class="bi bi-lock-fill"></i> PR ini ditolak oleh SELURUH approval (DPA, Kapten, Kepala Cabang)</strong>
+    <strong><i class="bi bi-lock-fill"></i> PR ini ditolak oleh salah satu approval</strong>
     @if($purchaseRequest->ditolak_at) pada {{ $purchaseRequest->ditolak_at->format('d M Y H:i') }}@endif.
-    PR ini terkunci dan tidak bisa diproses lebih lanjut - hanya bisa dihapus, atau dibuka kembali dengan
-    mengembalikan salah satu keputusan approval di bawah ("Kembalikan Status").
+    PR ini langsung terkunci dan tidak bisa diproses lebih lanjut - hanya bisa dihapus, atau dibuka kembali dengan
+    mengembalikan keputusan approval yang menolak di bawah ("Kembalikan Status").
 </div>
 @endif
 
@@ -80,7 +105,7 @@
                     <td>{{ $approval->catatan ?: '-' }}</td>
                     <td>{{ $approval->diputuskan_at?->format('d M Y H:i') ?: '-' }}</td>
                     <td class="d-flex gap-2">
-                        @if(auth()->user()->roleApproval() === $approval->role && $approval->status === 'menunggu')
+                        @if(auth()->user()->roleApproval() === $approval->role && $approval->status === 'menunggu' && !$purchaseRequest->isDitolak())
                             <form method="POST" action="{{ route('purchase-requests.approve', $purchaseRequest) }}" class="d-inline">
                                 @csrf
                                 <button class="btn btn-sm btn-success"><i class="bi bi-check-circle"></i> Setujui</button>
@@ -114,6 +139,7 @@
                     <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
                 </div>
                 <div class="modal-body">
+                    <div class="alert alert-warning py-2 mb-3"><i class="bi bi-exclamation-triangle"></i> Begitu Anda menekan Tolak, PR ini <strong>langsung nonaktif/terkunci</strong> - tidak perlu menunggu approval lain memutuskan.</div>
                     <label class="form-label">Alasan Penolakan (wajib diisi)</label>
                     <textarea name="catatan" class="form-control" rows="3" required></textarea>
                 </div>
@@ -247,14 +273,14 @@
         <div class="fw-semibold">Riwayat Pengiriman ke Kapal (Surat Jalan)</div>
         @if(!$purchaseRequest->semuaBarangSudahTerkirim())
         <div class="form-text mb-0">
-            <i class="bi bi-info-circle"></i> Konfirmasi "Barang Sampai di Kapal" belum bisa dilakukan - masih ada barang
-            pada PR ini yang belum terkirim ke kapal. Konfirmasi baru aktif setelah semua barang terkirim semua.
+            <i class="bi bi-info-circle"></i> Upload Surat Jalan bertanda tangan belum bisa dilakukan - masih ada barang
+            pada PR ini yang belum terkirim ke kapal. Upload baru aktif setelah semua barang terkirim semua.
         </div>
         @endif
     </div>
     <div class="table-responsive">
         <table class="table mb-0 align-middle">
-            <thead class="table-light"><tr><th>Kode</th><th>Tanggal Kirim</th><th>Item</th><th>Status</th><th></th></tr></thead>
+            <thead class="table-light"><tr><th>Kode</th><th>Tanggal Kirim</th><th>Item</th><th>Status</th><th>Surat Jalan</th><th></th></tr></thead>
             <tbody>
             @foreach($purchaseRequest->goodsDeliveries as $gd)
                 <tr>
@@ -262,21 +288,36 @@
                     <td>{{ \Carbon\Carbon::parse($gd->tanggal_kirim)->format('d M Y') }}</td>
                     <td>{{ $gd->items->pluck('nama_barang')->join(', ') }}</td>
                     <td><span class="badge bg-{{ $gd->statusBadge() }} badge-status">{{ $gd->statusLabel() }}</span></td>
-                    <td class="d-flex gap-2">
+                    <td>
+                        @if($gd->surat_jalan_path)
+                            <a href="{{ Storage::url($gd->surat_jalan_path) }}" target="_blank" class="btn btn-sm btn-outline-secondary">
+                                <i class="bi bi-file-earmark-check"></i> Lihat Surat Jalan Ditandatangani
+                            </a>
+                            @if($gd->diupload_at)
+                                <div class="form-text mb-0">Diupload oleh {{ $gd->pengupload->name ?? '-' }}, {{ $gd->diupload_at->format('d M Y H:i') }}</div>
+                            @endif
+                        @else
+                            <span class="text-muted">-</span>
+                        @endif
+                    </td>
+                    <td class="d-flex gap-2 flex-wrap">
                         @if(auth()->user()->canExecuteWarehouseFlow())
                         <a href="{{ route('goods-deliveries.cetak', $gd) }}" target="_blank" class="btn btn-sm btn-outline-secondary">
                             <i class="bi bi-printer"></i> Cetak Surat Jalan
                         </a>
                         @endif
-                        @if($gd->status == 'dikirim_ke_kapal' && auth()->user()->canConfirmDiterimaKapal())
+
+                        {{-- LANGKAH 1: pembuat PR (dek/admin) upload Surat Jalan yang sudah ditandatangani --}}
+                        @if($gd->status == 'dikirim_ke_kapal' && auth()->user()->canUploadSuratJalanTerima())
                             @if($purchaseRequest->semuaBarangSudahTerkirim())
-                            <form method="POST" action="{{ route('goods-deliveries.konfirmasi-terima', $gd) }}" class="d-inline">
+                            <form method="POST" action="{{ route('goods-deliveries.upload-surat-jalan', $gd) }}" class="d-inline-flex align-items-center gap-2" enctype="multipart/form-data">
                                 @csrf
-                                <button class="btn btn-sm btn-success">Konfirmasi Diterima Kapal</button>
+                                <input type="file" name="surat_jalan" class="form-control form-control-sm" accept=".pdf,.jpg,.jpeg,.png" required style="max-width:220px">
+                                <button class="btn btn-sm btn-success"><i class="bi bi-cloud-upload"></i> Upload Surat Jalan Ditandatangani</button>
                             </form>
                             @else
                             <button type="button" class="btn btn-sm btn-outline-secondary" disabled
-                                title="Konfirmasi baru bisa dilakukan setelah semua barang di PR ini terkirim ke kapal">
+                                title="Upload baru bisa dilakukan setelah semua barang di PR ini terkirim ke kapal">
                                 <i class="bi bi-hourglass-split"></i> Menunggu Barang Lain Terkirim
                             </button>
                             @endif
@@ -288,10 +329,34 @@
                             </form>
                             @endif
                         @endif
+
+                        {{-- LANGKAH 2: menunggu approval memeriksa & meng-approve Surat Jalan --}}
+                        @if($gd->status == 'menunggu_konfirmasi')
+                            @if(auth()->user()->canApproveKonfirmasiTerima())
+                            <form method="POST" action="{{ route('goods-deliveries.approve-konfirmasi', $gd) }}" class="d-inline"
+                                onsubmit="return confirm('Approve konfirmasi \'Diterima Kapal\' untuk Surat Jalan {{ $gd->kode }}? Pastikan sudah memeriksa dokumen yang diupload.');">
+                                @csrf
+                                <button class="btn btn-sm btn-success"><i class="bi bi-check2-circle"></i> Approve Konfirmasi Diterima</button>
+                            </form>
+                            @else
+                            <span class="badge bg-warning text-dark"><i class="bi bi-hourglass-split"></i> Menunggu Approval (DPA/Kapten/Kepala Cabang)</span>
+                            @endif
+                            @if(auth()->user()->canUploadSuratJalanTerima())
+                            <form method="POST" action="{{ route('goods-deliveries.batal-upload', $gd) }}" class="d-inline"
+                                onsubmit="return confirm('Batalkan upload Surat Jalan ini? Anda bisa mengupload ulang dokumen yang benar.');">
+                                @csrf
+                                <button class="btn btn-sm btn-outline-secondary"><i class="bi bi-x-circle"></i> Batalkan Upload</button>
+                            </form>
+                            @endif
+                        @endif
+
                         @if($gd->status == 'selesai')
+                            @if($gd->disetujui_oleh)
+                                <span class="form-text mb-0">Diapprove oleh {{ $gd->penyetuju->name ?? '-' }}@if($gd->diterima_at), {{ $gd->diterima_at->format('d M Y H:i') }}@endif</span>
+                            @endif
                             @if(auth()->user()->canRevertKonfirmasiTerima())
                             <form method="POST" action="{{ route('goods-deliveries.revert-konfirmasi', $gd) }}" class="d-inline"
-                                onsubmit="return confirm('Batalkan konfirmasi diterima kapal ini?');">
+                                onsubmit="return confirm('Batalkan approve konfirmasi diterima kapal ini?');">
                                 @csrf
                                 <button class="btn btn-sm btn-outline-secondary"><i class="bi bi-arrow-counterclockwise"></i> Kembalikan Status</button>
                             </form>

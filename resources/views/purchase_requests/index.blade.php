@@ -55,6 +55,9 @@
                     @unless(auth()->user()->isDek())<td>{{ $pr->user->name }}</td>@endunless
                     <td>
                         <span class="badge bg-{{ $pr->statusBadge() }} badge-status">{{ $pr->statusLabel() }}</span>
+                        @if($pr->isBelumDiupload())
+                            <span class="badge bg-secondary" title="Draft - belum diupload, belum terlihat bagi yang mengeksekusi"><i class="bi bi-pencil-square"></i> Draft (Belum Diupload)</span>
+                        @endif
                         @if($pr->butuhReminder())
                             <span class="badge bg-danger" title="Masih ada barang yang belum lengkap sampai di kapal"><i class="bi bi-bell"></i> Belum Lengkap</span>
                         @endif
@@ -65,12 +68,29 @@
                             <button class="btn btn-sm btn-primary dropdown-toggle" data-bs-toggle="dropdown">Aksi</button>
                             <ul class="dropdown-menu dropdown-menu-end">
                                 <li><a class="dropdown-item" href="{{ route('purchase-requests.show', $pr) }}"><i class="bi bi-eye me-2"></i>Detail</a></li>
+                                @if($pr->bisaDiedit() && (auth()->user()->isAdmin() || $pr->user_id === auth()->id()))
+                                    <li><a class="dropdown-item" href="{{ route('purchase-requests.edit', $pr) }}"><i class="bi bi-pencil me-2"></i>Edit Draft</a></li>
+                                    <li>
+                                        <form method="POST" action="{{ route('purchase-requests.upload', $pr) }}" onsubmit="return confirm('Upload PR {{ $pr->kode }} sekarang? Setelah diupload, PR akan terlihat oleh approval/eksekutor dan tidak bisa diedit lagi.');">
+                                            @csrf
+                                            <button type="submit" class="dropdown-item text-primary"><i class="bi bi-cloud-upload me-2"></i>Upload PR</button>
+                                        </form>
+                                    </li>
+                                @endif
                                 @if(auth()->user()->canExecuteWarehouseFlow() && $pr->bisaDihapus())
                                     <li>
                                         <form method="POST" action="{{ route('purchase-requests.destroy', $pr) }}" onsubmit="return confirm('Yakin hapus Purchase Request {{ $pr->kode }}? Tindakan ini tidak bisa dibatalkan.');">
                                             @csrf
                                             @method('DELETE')
                                             <button type="submit" class="dropdown-item text-danger"><i class="bi bi-trash me-2"></i>Hapus PR</button>
+                                        </form>
+                                    </li>
+                                @elseif($pr->isBelumDiupload() && (auth()->user()->isAdmin() || $pr->user_id === auth()->id()))
+                                    <li>
+                                        <form method="POST" action="{{ route('purchase-requests.destroy', $pr) }}" onsubmit="return confirm('Yakin hapus draft Purchase Request {{ $pr->kode }}?');">
+                                            @csrf
+                                            @method('DELETE')
+                                            <button type="submit" class="dropdown-item text-danger"><i class="bi bi-trash me-2"></i>Hapus Draft</button>
                                         </form>
                                     </li>
                                 @endif

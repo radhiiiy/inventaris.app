@@ -54,13 +54,12 @@ class User extends Authenticatable
         return in_array($this->role, ['admin', 'logistik', 'gudang']);
     }
 
-    // Undo/ubah khusus untuk aksi "Konfirmasi Diterima Kapal" - hanya akun
-    // Dek (yang di kapal, paling tahu kondisi barang) dan Admin yang boleh
-    // membatalkan konfirmasi ini kalau salah pencet. Logistik/gudang TIDAK
-    // termasuk di sini (beda dengan canRevertStatus() di atas).
+    // Undo/ubah khusus untuk aksi "Approve Konfirmasi Diterima Kapal" - dikembalikan
+    // ke "menunggu_konfirmasi" kalau salah pencet. Yang boleh: akun approval
+    // (DPA/Kapten/Kepala Cabang) & admin, karena merekalah yang men-approve konfirmasi ini.
     public function canRevertKonfirmasiTerima(): bool
     {
-        return in_array($this->role, ['admin', 'dek']);
+        return $this->isAdmin() || $this->isApprover();
     }
 
     // Yang boleh melaporkan retur barang lebih: akun dek (di kapal) & admin
@@ -69,10 +68,18 @@ class User extends Authenticatable
         return in_array($this->role, ['dek', 'admin']);
     }
 
-    // Yang boleh konfirmasi "Barang Sampai di Kapal": akun dek (di kapal) & admin
-    public function canConfirmDiterimaKapal(): bool
+    // FITUR BARU: konfirmasi "Barang Sampai di Kapal" tidak lagi satu klik.
+    // Langkah 1 - Upload Surat Jalan bertanda tangan: pembuat PR (dek, di kapal) & admin.
+    public function canUploadSuratJalanTerima(): bool
     {
         return in_array($this->role, ['dek', 'admin']);
+    }
+
+    // Langkah 2 - Approve konfirmasi diterima (setelah surat jalan bertanda tangan diupload):
+    // akun approval (DPA/Kapten/Kepala Cabang) & admin.
+    public function canApproveKonfirmasiTerima(): bool
+    {
+        return $this->isAdmin() || $this->isApprover();
     }
 
     // Yang boleh menindaklanjuti/menutup retur: admin, logistik, gudang

@@ -32,6 +32,9 @@ Route::middleware('auth')->group(function () {
     Route::get('/purchase-requests/create', [PurchaseRequestController::class, 'create'])->name('purchase-requests.create');
     Route::post('/purchase-requests', [PurchaseRequestController::class, 'store'])->name('purchase-requests.store');
     Route::get('/purchase-requests/{purchaseRequest}', [PurchaseRequestController::class, 'show'])->name('purchase-requests.show');
+    Route::get('/purchase-requests/{purchaseRequest}/edit', [PurchaseRequestController::class, 'edit'])->name('purchase-requests.edit');
+    Route::put('/purchase-requests/{purchaseRequest}', [PurchaseRequestController::class, 'update'])->name('purchase-requests.update');
+    Route::post('/purchase-requests/{purchaseRequest}/upload', [PurchaseRequestController::class, 'upload'])->name('purchase-requests.upload');
     Route::get('/purchase-requests/{purchaseRequest}/cetak', [PurchaseRequestController::class, 'cetak'])->name('purchase-requests.cetak');
     Route::post('/purchase-requests/{purchaseRequest}/kirim-langsung', [PurchaseRequestController::class, 'kirimLangsung'])->name('purchase-requests.kirim-langsung');
     Route::delete('/purchase-requests/{purchaseRequest}', [PurchaseRequestController::class, 'destroy'])->name('purchase-requests.destroy');
@@ -47,13 +50,17 @@ Route::middleware('auth')->group(function () {
     Route::post('/goods-deliveries/{goodsDelivery}/lapor-retur', [GoodsDeliveryController::class, 'laporRetur'])->name('goods-deliveries.lapor-retur');
     Route::get('/returns', [GoodsReturnController::class, 'index'])->name('returns.index');
 
-    Route::middleware('role:admin,dek')->group(function(){
-        // Undo "Konfirmasi Diterima Kapal" - khusus Dek & Admin (lihat User::canRevertKonfirmasiTerima()).
-        Route::post('/goods-deliveries/{goodsDelivery}/revert-konfirmasi', [GoodsDeliveryController::class, 'revertKonfirmasi'])->name('goods-deliveries.revert-konfirmasi');
-    });
-    // Konfirmasi "Barang Sampai di Kapal": khusus Dek & Admin (lihat User::canConfirmDiterimaKapal()).
+    // FITUR BARU - Langkah 1: pembuat PR (dek, di kapal) & admin upload Surat Jalan yang
+    // sudah ditandatangani sebagai bukti barang sampai di kapal.
     Route::middleware('role:admin,dek')->group(function () {
-        Route::post('/goods-deliveries/{goodsDelivery}/konfirmasi-terima', [GoodsDeliveryController::class, 'konfirmasiTerima'])->name('goods-deliveries.konfirmasi-terima');
+        Route::post('/goods-deliveries/{goodsDelivery}/upload-surat-jalan', [GoodsDeliveryController::class, 'uploadSuratJalan'])->name('goods-deliveries.upload-surat-jalan');
+        Route::post('/goods-deliveries/{goodsDelivery}/batal-upload', [GoodsDeliveryController::class, 'batalUpload'])->name('goods-deliveries.batal-upload');
+    });
+    // FITUR BARU - Langkah 2: akun approval (DPA/Kapten/Kepala Cabang) & admin memeriksa
+    // Surat Jalan yang diupload lalu approve konfirmasi "Diterima Kapal".
+    Route::middleware('role:admin,dpa,kapten,kepala_cabang')->group(function () {
+        Route::post('/goods-deliveries/{goodsDelivery}/approve-konfirmasi', [GoodsDeliveryController::class, 'approveKonfirmasi'])->name('goods-deliveries.approve-konfirmasi');
+        Route::post('/goods-deliveries/{goodsDelivery}/revert-konfirmasi', [GoodsDeliveryController::class, 'revertKonfirmasi'])->name('goods-deliveries.revert-konfirmasi');
     });
     // Fitur eksekusi gudang: admin, logistik, gudang (tidak bisa membuat PR, hanya melihat)
     Route::middleware('role:admin,logistik,gudang')->group(function () {
@@ -66,6 +73,7 @@ Route::middleware('auth')->group(function () {
         Route::post('/purchase-orders/{purchaseOrder}/update-status', [PurchaseOrderController::class, 'updateStatus'])->name('purchase-orders.update-status');
         Route::post('/purchase-orders/{purchaseOrder}/revert-status', [PurchaseOrderController::class, 'revertStatus'])->name('purchase-orders.revert-status');
         Route::post('/purchase-orders/{purchaseOrder}/items/{item}/vendor', [PurchaseOrderController::class, 'updateItemVendor'])->name('purchase-orders.items.update-vendor');
+        Route::post('/purchase-orders/{purchaseOrder}/items/{item}/harga', [PurchaseOrderController::class, 'updateItemHarga'])->name('purchase-orders.items.update-harga');
 
         Route::get('/purchase-orders/{purchaseOrder}/barang-masuk', [GoodsReceiptController::class, 'create'])->name('goods-receipts.create');
         Route::post('/purchase-orders/{purchaseOrder}/barang-masuk', [GoodsReceiptController::class, 'store'])->name('goods-receipts.store');

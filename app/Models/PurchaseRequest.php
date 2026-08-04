@@ -7,9 +7,10 @@ use Illuminate\Support\Str;
 
 class PurchaseRequest extends Model
 {
-    protected $fillable = ['kode', 'user_id', 'kapal', 'departemen', 'keterangan', 'status', 'draft_at', 'alasan_tolak', 'ditolak_oleh', 'ditolak_at'];
+    protected $fillable = ['kode', 'user_id', 'kapal', 'departemen', 'keterangan', 'status', 'submitted_at', 'draft_at', 'alasan_tolak', 'ditolak_oleh', 'ditolak_at'];
 
     protected $casts = [
+        'submitted_at' => 'datetime',
         'draft_at' => 'datetime',
         'ditolak_at' => 'datetime',
     ];
@@ -138,12 +139,39 @@ class PurchaseRequest extends Model
         return $this->status === 'ditolak';
     }
 
-    // PR hanya boleh dihapus kalau SUDAH ditolak oleh SEMUA approval (DPA, Kapten, Kepala
-    // Cabang) - dan belum sempat punya PO terkait (jaga integritas data alur, walau secara
-    // alur normal PO memang tidak bisa dibuat sebelum PR disetujui penuh).
+    // FITUR DRAFT SEBELUM UPLOAD: PR yang baru dibuat mula-mula tersimpan sebagai draft
+    // formulir (belum diupload). Selama masih draft, PR ini hanya terlihat & bisa diedit
+    // oleh pembuatnya sendiri (atau admin) - approval maupun eksekutor gudang belum bisa
+    // melihatnya sama sekali. Begitu diupload, PR baru masuk ke alur approval/eksekusi.
+    public function isBelumDiupload(): bool
+    {
+        return is_null($this->submitted_at);
+    }
+
+    public function sudahDiupload(): bool
+    {
+        return !$this->isBelumDiupload();
+    }
+
+    // PR hanya bisa diedit / diupload selama masih draft (belum diupload)
+    public function bisaDiedit(): bool
+    {
+        return $this->isBelumDiupload();
+    }
+
+    // PR yang sudah diupload (masuk ke alur approval/eksekusi) - dipakai untuk
+    // menyembunyikan draft dari akun approval & eksekutor gudang.
+    public function scopeTerkirim($query)
+    {
+        return $query->whereNotNull('submitted_at');
+    }
+
+    // PR hanya boleh dihapus kalau SUDAH terkunci (ditolak oleh salah satu approval - lihat
+    // rejectApproval()) - dan belum sempat punya PO terkait (jaga integritas data alur, walau
+    // secara alur normal PO memang tidak bisa dibuat sebelum PR disetujui penuh).
     public function bisaDihapus(): bool
     {
-        return $this->semuaApprovalDitolak() && $this->purchaseOrders()->count() === 0;
+        return $this->isDitolak() && $this->purchaseOrders()->count() === 0;
     }
 
     // PR yang masih berjalan (belum diarsipkan ke Draft)

@@ -140,7 +140,18 @@
                     <td>{{ $item->vendor->nama ?? '-' }}</td>
                     <td>{{ $item->qty }}</td>
                     <td>{{ $item->satuan }}</td>
-                    <td>Rp {{ number_format($item->harga_satuan, 0, ',', '.') }}</td>
+                    <td>
+                        @if(auth()->user()->canExecuteWarehouseFlow())
+                        <form method="POST" action="{{ route('purchase-orders.items.update-harga', [$purchaseOrder, $item]) }}" class="d-flex align-items-center gap-1">
+                            @csrf
+                            <span>Rp</span>
+                            <input type="number" name="harga_satuan" value="{{ $item->harga_satuan }}" min="0" step="1" class="form-control form-control-sm" style="width:110px" title="Harga bisa diubah kapan saja karena harga sewaktu-waktu bisa berubah - lalu cetak ulang PO">
+                            <button class="btn btn-sm btn-outline-primary" title="Simpan harga baru"><i class="bi bi-save"></i></button>
+                        </form>
+                        @else
+                        Rp {{ number_format($item->harga_satuan, 0, ',', '.') }}
+                        @endif
+                    </td>
                     <td>Rp {{ number_format($item->harga_satuan * $item->qty, 0, ',', '.') }}</td>
                     @if($purchaseOrder->dariPR())
                     <td>{{ $item->qty_diterima }}</td>

@@ -20,6 +20,12 @@
     </div>
     <div class="col-6 col-md-3">
         <div class="card stat-card p-3" style="border-left-color:#6c757d;">
+            <div class="text-muted small">Draft (Belum Diupload)</div>
+            <div class="fs-3 fw-bold">{{ $stats['pr_draft'] }}</div>
+        </div>
+    </div>
+    <div class="col-6 col-md-3">
+        <div class="card stat-card p-3" style="border-left-color:#6c757d;">
             <div class="text-muted small">Menunggu Diproses</div>
             <div class="fs-3 fw-bold">{{ $stats['pr_menunggu'] }}</div>
         </div>
