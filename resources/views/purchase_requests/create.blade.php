@@ -86,7 +86,7 @@
             </div>
         </td>
         <td><input type="text" name="items[__i__][part_number]" class="form-control item-pn" placeholder="PN-00123"></td>
-        <td><input type="text" name="items[__i__][kode_barang_dikapal]" class="form-control item-kbk" placeholder="KDK-001"></td>
+        <td><input type="text" name="items[__i__][kode_barang_dikapal]" class="form-control item-kbk" placeholder="ME"></td>
         <td><input type="number" name="items[__i__][qty]" class="form-control" min="1" value="1" required></td>
         <td><input type="text" name="items[__i__][satuan]" class="form-control" value="pcs" required></td>
         <td><input type="text" name="items[__i__][keterangan]" class="form-control"></td>

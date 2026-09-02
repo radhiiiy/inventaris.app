@@ -129,7 +129,7 @@
     <div class="card-header bg-white fw-semibold">Item Purchase Order</div>
     <div class="table-responsive">
         <table class="table mb-0 align-middle">
-            <thead class="table-light"><tr><th>Nama Barang</th><th>Part Number</th><th>Vendor</th><th>Qty</th><th>Satuan</th><th>Harga Satuan</th><th>Subtotal</th>
+            <thead class="table-light"><tr><th>Nama Barang</th><th>Part Number</th><th>Vendor</th><th>Qty</th><th>Satuan</th><th>Harga Satuan</th><th>Subtotal</th><th>Keterangan</th>
                 @if($purchaseOrder->dariPR())<th>Diterima</th><th>Terkirim</th><th>Sisa</th>@endif
             </tr></thead>
             <tbody>
@@ -153,6 +153,7 @@
                         @endif
                     </td>
                     <td>Rp {{ number_format($item->harga_satuan * $item->qty, 0, ',', '.') }}</td>
+                    <td>{{ $item->keterangan ?: '-' }}</td>
                     @if($purchaseOrder->dariPR())
                     <td>{{ $item->qty_diterima }}</td>
                     <td>{{ $item->qty_terkirim }}</td>

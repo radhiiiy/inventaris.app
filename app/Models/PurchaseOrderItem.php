@@ -6,7 +6,7 @@ use Illuminate\Database\Eloquent\Model;
 
 class PurchaseOrderItem extends Model
 {
-    protected $fillable = ['purchase_order_id', 'vendor_id', 'dicetak_at', 'nama_barang', 'part_number', 'qty', 'qty_terkirim', 'qty_diterima', 'satuan', 'harga_satuan'];
+    protected $fillable = ['purchase_order_id', 'vendor_id', 'dicetak_at', 'nama_barang', 'part_number', 'qty', 'qty_terkirim', 'qty_diterima', 'satuan', 'harga_satuan', 'keterangan'];
 
     protected $casts = [
         'dicetak_at' => 'datetime',

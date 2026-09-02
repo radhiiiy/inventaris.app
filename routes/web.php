@@ -15,6 +15,26 @@ use Illuminate\Support\Facades\Route;
 
 Route::get('/', fn () => redirect()->route('login'));
 
+// Fallback untuk file di storage (surat jalan, berita acara, dll).
+// Normalnya file-file ini dilayani langsung oleh web server lewat symlink
+// public/storage -> storage/app/public (dibuat oleh `php artisan storage:link`).
+// Tapi kalau symlink itu belum dibuat di server produksi, atau hosting-nya
+// (mis. shared hosting/cPanel) tidak mengizinkan symlink karena pembatasan
+// open_basedir, request-nya akan jatuh 404 duluan sebelum sempat masuk ke
+// Laravel. Route ini jadi jalur cadangan: dia hanya "kena" kalau web server
+// tidak berhasil menemukan file fisik lewat symlink tadi, lalu meneruskan
+// request ke Laravel - di situ file-nya dibaca & dikirim langsung dari
+// storage/app/public tanpa bergantung pada symlink sama sekali.
+Route::get('/storage/{path}', function (string $path) {
+    $disk = \Illuminate\Support\Facades\Storage::disk('public');
+    abort_unless($disk->exists($path), 404);
+
+    return response($disk->get($path), 200, [
+        'Content-Type' => $disk->mimeType($path) ?: 'application/octet-stream',
+        'Cache-Control' => 'public, max-age=86400',
+    ]);
+})->where('path', '.*')->name('storage.fallback');
+
 Route::get('/login', [AuthController::class, 'showLogin'])->name('login');
 Route::post('/login', [AuthController::class, 'login'])->name('login.post');
 Route::post('/logout', [AuthController::class, 'logout'])->name('logout');

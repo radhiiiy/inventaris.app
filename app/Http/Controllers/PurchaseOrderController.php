@@ -86,6 +86,7 @@ class PurchaseOrderController extends Controller
             'items.*.qty' => ['required', 'integer', 'min:1'],
             'items.*.satuan' => ['required', 'string', 'max:50'],
             'items.*.harga_satuan' => ['nullable', 'numeric', 'min:0'],
+            'items.*.keterangan' => ['nullable', 'string', 'max:255'],
         ]);
 
         // PO Langsung (tanpa PR) dipakai untuk mengisi stok gudang saja, bukan pesanan dek/kapal
@@ -139,6 +140,7 @@ class PurchaseOrderController extends Controller
                         'qty' => $item['qty'],
                         'satuan' => $item['satuan'],
                         'harga_satuan' => $item['harga_satuan'] ?? 0,
+                        'keterangan' => $item['keterangan'] ?? null,
                     ]);
                 }
 

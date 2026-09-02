@@ -59,16 +59,13 @@
         <div class="card-header bg-white d-flex justify-content-between align-items-center flex-wrap gap-2">
             <span class="fw-semibold">Item Barang (vendor dipilih per barang)</span>
             <div class="d-flex gap-2">
-                <button type="button" id="undoRowBtn" class="btn btn-sm btn-outline-warning d-none" onclick="undoDeleteRow()">
-                    <i class="bi bi-arrow-counterclockwise"></i> Undo Hapus Baris
-                </button>
                 <button type="button" class="btn btn-sm btn-outline-primary" onclick="addRow()"><i class="bi bi-plus"></i> Tambah Barang</button>
             </div>
         </div>
         <div class="table-responsive">
             <table class="table mb-0 align-middle">
                 <thead class="table-light">
-                    <tr><th style="width:18%">Nama Barang</th><th style="width:12%">Part Number</th><th style="width:9%">Qty</th><th style="width:9%">Satuan</th><th style="width:14%">Harga Satuan</th><th style="width:18%">Vendor (opsional)</th><th style="width:40px"></th></tr>
+                    <tr><th style="width:16%">Nama Barang</th><th style="width:11%">Part Number</th><th style="width:8%">Qty</th><th style="width:8%">Satuan</th><th style="width:13%">Harga Satuan</th><th style="width:16%">Vendor (opsional)</th><th style="width:18%">Keterangan</th></tr>
                 </thead>
                 <tbody id="itemBody"></tbody>
             </table>
@@ -97,7 +94,9 @@
         <td>
             <input type="text" name="items[__i__][vendor]" class="form-control" list="vendorOptions" placeholder="Ketik nama vendor / kosongkan = pending">
         </td>
-        <td><button type="button" class="btn btn-sm btn-outline-danger" onclick="deleteRow(this)"><i class="bi bi-trash"></i></button></td>
+        <td>
+            <input type="text" name="items[__i__][keterangan]" class="form-control item-keterangan" placeholder="Keterangan (opsional)">
+        </td>
     </tr>
 </template>
 
@@ -111,15 +110,11 @@
 @section('scripts')
 @include('partials.barang-search-assets')
 <script>
-    // ==== Item Barang: tambah/hapus baris dengan Undo ====
-    // Sama seperti form PR: baris yang terhapus tidak sengaja bisa
-    // dikembalikan lewat "Undo Hapus Baris", dan kalau server menolak submit
-    // (validasi gagal), item yang sudah diketik dipulihkan dari old('items')
-    // supaya tidak perlu diulang dari nol.
+    // ==== Item Barang: tambah baris ====
+    // Baris tidak bisa dihapus (kolom terakhir diganti jadi isian bebas
+    // "Keterangan"). Kalau server menolak submit (validasi gagal), item yang
+    // sudah diketik dipulihkan dari old('items') supaya tidak perlu diulang dari nol.
     let rowIndex = 0;
-    let lastDeletedRow = null;
-    let lastDeletedIndex = null;
-    const undoBtn = document.getElementById('undoRowBtn');
 
     @php
         $prItemsForJs = [];
@@ -145,6 +140,7 @@
             satuan: row.querySelector('.item-satuan')?.value || 'pcs',
             harga_satuan: row.querySelector('[name$="[harga_satuan]"]')?.value || 0,
             vendor: row.querySelector('[name$="[vendor]"]')?.value || '',
+            keterangan: row.querySelector('.item-keterangan')?.value || '',
         };
     }
 
@@ -167,6 +163,7 @@
             row.querySelector('.item-satuan').value = data.satuan || 'pcs';
             if (data.harga_satuan !== undefined) row.querySelector('[name$="[harga_satuan]"]').value = data.harga_satuan;
             if (data.vendor !== undefined) row.querySelector('[name$="[vendor]"]').value = data.vendor;
+            if (data.keterangan !== undefined) row.querySelector('.item-keterangan').value = data.keterangan;
         }
 
         initBarangSearch(namaWrap, {
@@ -179,39 +176,6 @@
 
         rowIndex++;
         return row;
-    }
-
-    // Hapus satu baris tapi simpan datanya dulu supaya bisa di-Undo tanpa
-    // mengganggu baris lain yang sudah terisi.
-    function deleteRow(btn) {
-        const row = btn.closest('tr');
-        const rows = document.querySelectorAll('#itemBody tr');
-        if (rows.length <= 1) {
-            alert('Minimal harus ada 1 baris barang.');
-            return;
-        }
-        lastDeletedRow = readRowData(row);
-        lastDeletedIndex = Array.from(rows).indexOf(row);
-        // Barang search dropdown for this row lives in <body>, not inside
-        // `row` anymore (see barang-search-assets.blade.php) - clean it up
-        // too, otherwise it stays orphaned in the DOM after the row is gone.
-        row.querySelectorAll('.item-nama-wrap').forEach(function (wrap) {
-            if (wrap._barangSearchMenu) wrap._barangSearchMenu.remove();
-        });
-        row.remove();
-        undoBtn.classList.remove('d-none');
-    }
-
-    function undoDeleteRow() {
-        if (!lastDeletedRow) return;
-        const restored = addRow(lastDeletedRow);
-        const rows = document.querySelectorAll('#itemBody tr');
-        if (lastDeletedIndex !== null && lastDeletedIndex < rows.length - 1) {
-            document.getElementById('itemBody').insertBefore(restored, rows[lastDeletedIndex]);
-        }
-        lastDeletedRow = null;
-        lastDeletedIndex = null;
-        undoBtn.classList.add('d-none');
     }
 
     // Prioritas isi baris: old('items') dari validasi gagal > item dari PR > 1 baris kosong.
