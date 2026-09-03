@@ -56,6 +56,16 @@
             .glass-card{ padding:1.5rem 1.25rem; }
             .welcome-title{ font-size:1.6rem; margin-bottom:1.5rem; }
         }
+        .password-wrap{ position:relative; }
+        .password-wrap .glass-input{ padding-right:2.75rem; }
+        .toggle-password{
+            position:absolute; top:0; right:0; height:calc(100% - 1.4rem);
+            width:2.5rem; display:flex; align-items:center; justify-content:center;
+            background:transparent; border:none; cursor:pointer; color:rgba(255,255,255,.85);
+            padding:0;
+        }
+        .toggle-password:hover{ color:#fff; }
+        .toggle-password svg{ width:1.25rem; height:1.25rem; }
     </style>
 </head>
 <body>
@@ -77,7 +87,15 @@
             <input type="email" id="email" name="email" class="glass-input" value="{{ old('email') }}" required autofocus>
 
             <label for="password">Password</label>
-            <input type="password" id="password" name="password" class="glass-input" required>
+            <div class="password-wrap">
+                <input type="password" id="password" name="password" class="glass-input" required>
+                <button type="button" class="toggle-password" id="togglePassword" aria-label="Tampilkan password">
+                    <svg id="eyeIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8Z"></path>
+                        <circle cx="12" cy="12" r="3"></circle>
+                    </svg>
+                </button>
+            </div>
 
             <div class="form-check mb-3">
                 <input type="checkbox" name="remember" class="form-check-input" id="remember">
@@ -88,5 +106,21 @@
         </form>
     </div>
 </div>
+
+<script>
+    const togglePassword = document.getElementById('togglePassword');
+    const passwordInput = document.getElementById('password');
+    const eyeIcon = document.getElementById('eyeIcon');
+
+    const eyeOpenPath = '<path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8Z"></path><circle cx="12" cy="12" r="3"></circle>';
+    const eyeClosedPath = '<path d="M17.94 17.94A10.94 10.94 0 0 1 12 20c-7 0-11-8-11-8a21.6 21.6 0 0 1 5.06-6.06M9.9 4.24A10.94 10.94 0 0 1 12 4c7 0 11 8 11 8a21.6 21.6 0 0 1-3.22 4.53M14.12 14.12a3 3 0 1 1-4.24-4.24"></path><line x1="1" y1="1" x2="23" y2="23"></line>';
+
+    togglePassword.addEventListener('click', function () {
+        const isHidden = passwordInput.type === 'password';
+        passwordInput.type = isHidden ? 'text' : 'password';
+        eyeIcon.innerHTML = isHidden ? eyeClosedPath : eyeOpenPath;
+        togglePassword.setAttribute('aria-label', isHidden ? 'Sembunyikan password' : 'Tampilkan password');
+    });
+</script>
 </body>
 </html>
