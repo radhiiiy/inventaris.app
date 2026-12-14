@@ -5,11 +5,13 @@ namespace App\Http\Controllers;
 use App\Models\PurchaseOrder;
 use App\Models\PurchaseOrderItem;
 use App\Models\PurchaseRequest;
+use App\Models\Stock;
 use App\Models\StatusLog;
 use App\Models\Vendor;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 
 class PurchaseOrderController extends Controller
 {
@@ -49,20 +51,28 @@ class PurchaseOrderController extends Controller
 
         $purchaseRequest = null;
         if ($request->filled('purchase_request_id')) {
-            $purchaseRequest = PurchaseRequest::with('items')->findOrFail($request->purchase_request_id);
+            $purchaseRequest = PurchaseRequest::with(['items', 'approvals'])->findOrFail($request->purchase_request_id);
         }
 
         if ($purchaseRequest && !$purchaseRequest->isFullyApproved()) {
             abort(403, "PR {$purchaseRequest->kode} belum bisa dibuatkan PO. Approval belum lengkap ({$purchaseRequest->ringkasanApproval()}: DPA, Kapten, Kepala Cabang).");
         }
 
+        if ($purchaseRequest && !$purchaseRequest->bisaDiproses()) {
+            return redirect()->route('purchase-requests.show', $purchaseRequest)
+                ->with('error', "PR {$purchaseRequest->kode} tidak punya barang yang perlu dipesan lagi (semua sudah dikirim dari stok / sudah masuk PO), atau PR ini sudah ditolak / diarsipkan.");
+        }
+
         $vendors = Vendor::orderBy('nama')->get();
-        // Hanya PR yang sudah disetujui LENGKAP (DPA + Kapten + Kepala Cabang) yang boleh dibuatkan PO.
-        $purchaseRequests = PurchaseRequest::where('status', 'menunggu_diproses')
-            ->with('approvals')
+        // Hanya PR yang sudah disetujui LENGKAP (DPA + Kapten + Kepala Cabang) dan masih punya barang
+        // yang belum ditangani yang boleh dibuatkan PO. PR "diproses" ikut tampil supaya sisa barang
+        // (yang tidak ada di stok) dari PR campuran tetap bisa dipesan.
+        $purchaseRequests = PurchaseRequest::terkirim()
+            ->whereIn('status', ['menunggu_diproses', 'diproses'])
+            ->with(['approvals', 'items'])
             ->latest()
             ->get()
-            ->filter(fn ($pr) => $pr->isFullyApproved())
+            ->filter(fn ($pr) => $pr->isFullyApproved() && $pr->bisaDiproses())
             ->values();
 
         // jika dibuka tanpa PR, defaultnya adalah PO Langsung (tanpa PR)
@@ -83,9 +93,9 @@ class PurchaseOrderController extends Controller
             'items.*.vendor' => ['nullable', 'string', 'max:255'],
             'items.*.nama_barang' => ['required', 'string', 'max:255'],
             'items.*.part_number' => ['nullable', 'string', 'max:100'],
-            'items.*.qty' => ['required', 'integer', 'min:1'],
+            'items.*.qty' => ['required', 'integer', 'min:1', 'max:1000000'],
             'items.*.satuan' => ['required', 'string', 'max:50'],
-            'items.*.harga_satuan' => ['nullable', 'numeric', 'min:0'],
+            'items.*.harga_satuan' => ['nullable', 'numeric', 'min:0', 'max:999999999999'],
             'items.*.keterangan' => ['nullable', 'string', 'max:255'],
         ]);
 
@@ -102,27 +112,35 @@ class PurchaseOrderController extends Controller
         // DIPISAH menjadi beberapa dokumen/surat PO terpisah - satu surat PO per vendor (barang
         // yang belum ditentukan vendornya/pending juga dikelompokkan jadi satu PO Pending tersendiri).
         $pos = DB::transaction(function () use ($data, $purchaseRequestId) {
+            // Untuk PO dari PR: kunci PR dulu supaya klik ganda / dua orang bersamaan tidak membuat PO kembar,
+            // dan pastikan PR masih punya barang yang belum ditangani.
+            $pr = null;
+            if ($purchaseRequestId) {
+                $pr = PurchaseRequest::with(['items', 'approvals'])->whereKey($purchaseRequestId)->lockForUpdate()->firstOrFail();
+
+                if (!$pr->bisaDiproses()) {
+                    throw ValidationException::withMessages([
+                        'purchase_request_id' => "PR {$pr->kode} sudah tidak punya barang yang perlu dipesan (sudah masuk PO / sudah dikirim dari stok), atau sudah ditolak / diarsipkan.",
+                    ]);
+                }
+            }
+
             // Vendor boleh diketik bebas (kalau belum ada di daftar, otomatis dibuatkan vendor baru).
             // Vendor juga boleh dikosongkan dulu -> item berstatus "Pending Vendor" dan bisa dilengkapi kemudian.
-            $vendorCache = [];
-            $resolveVendor = function (?string $nama) use (&$vendorCache) {
+            // Nama vendor dibandingkan tanpa peduli huruf besar/kecil & spasi ("PT Abadi" = "pt abadi ").
+            $resolveVendor = function (?string $nama) {
                 $nama = trim((string) $nama);
-                if ($nama === '') {
-                    return null;
-                }
-                if (!isset($vendorCache[$nama])) {
-                    $vendorCache[$nama] = Vendor::firstOrCreate(['nama' => $nama])->id;
-                }
-                return $vendorCache[$nama];
+
+                return $nama === '' ? null : Vendor::firstOrCreate(['nama' => $nama])->id;
             };
 
-            // Kelompokkan item per nama vendor (item tanpa vendor masuk grup "" / pending).
-            $grup = collect($data['items'])->groupBy(fn ($item) => trim((string) ($item['vendor'] ?? '')));
+            // Kelompokkan item per vendor (item tanpa vendor masuk grup "" / pending).
+            $grup = collect($data['items'])->groupBy(fn ($item) => mb_strtolower(trim((string) ($item['vendor'] ?? ''))));
 
             $pos = collect();
 
-            foreach ($grup as $namaVendor => $itemsVendorIni) {
-                $vendorId = $resolveVendor($namaVendor);
+            foreach ($grup as $itemsVendorIni) {
+                $vendorId = $resolveVendor($itemsVendorIni->first()['vendor'] ?? null);
 
                 $po = PurchaseOrder::create([
                     'purchase_request_id' => $purchaseRequestId,
@@ -147,17 +165,18 @@ class PurchaseOrderController extends Controller
                 $pos->push($po);
             }
 
-            if ($purchaseRequestId) {
-                PurchaseOrder::find($pos->first()->id)->purchaseRequest()->update(['status' => 'diproses']);
+            if ($pr) {
+                if ($pr->status !== 'diproses') {
+                    StatusLog::catat(PurchaseRequest::class, $pr->id, $pr->status, 'diproses', 'maju', 'Purchase Order dibuat');
+                    $pr->update(['status' => 'diproses']);
+                }
 
+                // Tandai item PR yang sudah masuk PO. Dicocokkan pakai nama_barang + part_number -
+                // beberapa item PR bisa punya nama yang sama dengan part number berbeda.
+                $prItems = $pr->items->keyBy(fn ($i) => Stock::kunciBarang($i->nama_barang, $i->part_number));
                 foreach ($data['items'] as $item) {
-                    // Dicocokkan pakai nama_barang + part_number - beberapa item PR bisa punya
-                    // nama yang sama dengan part number berbeda (part number boleh kosong).
-                    $prItem = PurchaseRequest::find($purchaseRequestId)->items()
-                        ->where('nama_barang', $item['nama_barang'])
-                        ->where('part_number', \App\Models\Stock::normalizePartNumber($item['part_number'] ?? null))
-                        ->first();
-                    if ($prItem) {
+                    $prItem = $prItems->get(Stock::kunciBarang($item['nama_barang'], $item['part_number'] ?? null));
+                    if ($prItem && is_null($prItem->sumber)) {
                         $prItem->update(['sumber' => 'purchase_order']);
                     }
                 }
@@ -186,6 +205,7 @@ class PurchaseOrderController extends Controller
     {
         abort_unless(Auth::user()->canExecuteWarehouseFlow(), 403);
         abort_unless($item->purchase_order_id === $purchaseOrder->id, 404);
+        abort_unless($item->isPendingVendor(), 409, 'Vendor barang ini sudah ditentukan sebelumnya.');
 
         $data = $request->validate([
             'vendor' => ['required', 'string', 'max:255'],
@@ -208,6 +228,7 @@ class PurchaseOrderController extends Controller
         // tetap tersimpan di masing-masing item), hanya progress bar 1-5 di level PO yang diulang.
         $prosesDiulang = !in_array($purchaseOrder->status, ['dibuat', 'draft'], true);
         if ($prosesDiulang) {
+            StatusLog::catat(PurchaseOrder::class, $purchaseOrder->id, $purchaseOrder->status, 'dibuat', 'revert', "Barang menyusul: vendor \"{$item->nama_barang}\" ditentukan, alur PO diulang");
             $purchaseOrder->update(['status' => 'dibuat']);
         }
 
@@ -227,7 +248,7 @@ class PurchaseOrderController extends Controller
         abort_unless($item->purchase_order_id === $purchaseOrder->id, 404);
 
         $data = $request->validate([
-            'harga_satuan' => ['required', 'numeric', 'min:0'],
+            'harga_satuan' => ['required', 'numeric', 'min:0', 'max:999999999999'],
         ]);
 
         $item->update(['harga_satuan' => $data['harga_satuan']]);
@@ -240,8 +261,9 @@ class PurchaseOrderController extends Controller
         abort_unless(Auth::user()->canExecuteWarehouseFlow(), 403);
 
         $purchaseOrder->load(['items.vendor', 'vendor', 'purchaseRequest', 'pembuat', 'goodsReceipts.items', 'goodsDeliveries']);
+        $vendorNames = Vendor::orderBy('nama')->pluck('nama');
 
-        return view('purchase_orders.show', compact('purchaseOrder'));
+        return view('purchase_orders.show', compact('purchaseOrder', 'vendorNames'));
     }
 
     // Cetak Surat Purchase Order - dibuka otomatis begitu PO dibuat,
@@ -293,6 +315,11 @@ class PurchaseOrderController extends Controller
 
         if (!$next) {
             return back()->with('error', 'Status PO ini tidak dapat diperbarui secara manual di sini.');
+        }
+
+        // PO yang semua barangnya belum punya vendor belum bisa diproses ke tahap berikutnya.
+        if ($purchaseOrder->itemsSudahAdaVendor()->isEmpty()) {
+            return back()->with('error', 'Tentukan vendor untuk minimal satu barang dulu sebelum status PO diperbarui.');
         }
 
         StatusLog::catat(PurchaseOrder::class, $purchaseOrder->id, $purchaseOrder->status, $next, 'maju');

@@ -193,10 +193,43 @@ class PurchaseRequest extends Model
             return $query;
         }
 
+        // Escape wildcard LIKE (% dan _) supaya input user dicari apa adanya.
+        $keyword = addcslashes($keyword, '%_\\');
+
         return $query->where(function ($q) use ($keyword) {
             $q->where('kapal', 'like', "%{$keyword}%")
                 ->orWhere('kode', 'like', "%{$keyword}%");
         });
+    }
+
+    // PR yang masih mungkin diputuskan approver: sudah diupload dan belum ditolak / diarsipkan.
+    public function scopeBisaDiputuskan($query)
+    {
+        return $query->terkirim()->whereNotIn('status', ['draft', 'ditolak']);
+    }
+
+    // Item PR yang belum ditangani sama sekali (belum dikirim dari stok, belum masuk PO).
+    public function itemsBelumDiproses()
+    {
+        return $this->items->whereNull('sumber')->values();
+    }
+
+    // PR siap/masih bisa diproses gudang: sudah diupload, tidak ditolak/diarsipkan, dan masih ada
+    // item yang belum ditangani. Dipakai untuk menampilkan aksi "Kirim Langsung" / "Buat PO"
+    // sehingga PR campuran (sebagian dari stok, sisanya lewat PO) tetap bisa dilanjutkan.
+    public function bisaDiproses(): bool
+    {
+        return $this->sudahDiupload()
+            && !$this->isDraft()
+            && !$this->isDitolak()
+            && in_array($this->status, ['menunggu_diproses', 'diproses'], true)
+            && $this->itemsBelumDiproses()->isNotEmpty();
+    }
+
+    // Sudah ada PO atau pengiriman yang dibuat dari PR ini (keputusan approval tidak boleh diubah lagi).
+    public function sudahAdaProses(): bool
+    {
+        return $this->purchaseOrders()->exists() || $this->goodsDeliveries()->exists();
     }
 
     // Semua PO dari PR ini sudah lengkap terkirim & diarsipkan (draft),
@@ -244,7 +277,7 @@ class PurchaseRequest extends Model
         $terkirimPerNama = [];
         foreach ($this->purchaseOrders as $po) {
             foreach ($po->items as $item) {
-                $key = $item->nama_barang . '|' . ($item->part_number ?? '');
+                $key = Stock::kunciBarang($item->nama_barang, $item->part_number);
                 $terkirimPerNama[$key] = ($terkirimPerNama[$key] ?? 0) + min($item->qty_terkirim, $item->qty);
             }
         }
@@ -255,7 +288,7 @@ class PurchaseRequest extends Model
                 continue;
             }
 
-            $key = $prItem->nama_barang . '|' . ($prItem->part_number ?? '');
+            $key = Stock::kunciBarang($prItem->nama_barang, $prItem->part_number);
             if (($terkirimPerNama[$key] ?? 0) < $prItem->qty) {
                 return false;
             }

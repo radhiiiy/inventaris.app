@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Models\GoodsDelivery;
+use App\Models\GoodsReturn;
 use App\Models\PurchaseOrder;
 use App\Models\PurchaseRequest;
 use App\Models\Stock;
@@ -32,7 +33,7 @@ class DashboardController extends Controller
             $role = $user->roleApproval();
 
             $prStats = [
-                'pr_menunggu_approval_saya' => PurchaseRequest::aktif()->terkirim()
+                'pr_menunggu_approval_saya' => PurchaseRequest::bisaDiputuskan()
                     ->whereHas('approvals', fn ($q) => $q->where('role', $role)->where('status', 'menunggu'))
                     ->count(),
                 'pr_menunggu' => PurchaseRequest::terkirim()->where('status', 'menunggu_diproses')->count(),
@@ -44,7 +45,7 @@ class DashboardController extends Controller
                 'pengiriman_berjalan' => GoodsDelivery::whereIn('status', ['dikirim_ke_kapal', 'menunggu_konfirmasi'])->count(),
             ];
 
-            $prMenungguApprovalSaya = PurchaseRequest::with('user')->aktif()->terkirim()
+            $prMenungguApprovalSaya = PurchaseRequest::with('user')->bisaDiputuskan()
                 ->whereHas('approvals', fn ($q) => $q->where('role', $role)->where('status', 'menunggu'))
                 ->latest()->take(5)->get();
             $recentPR = PurchaseRequest::with('user')->aktif()->terkirim()->latest()->take(5)->get();
@@ -58,11 +59,19 @@ class DashboardController extends Controller
             'pr_menunggu' => PurchaseRequest::terkirim()->where('status', 'menunggu_diproses')->count(),
             'pr_diproses' => PurchaseRequest::terkirim()->where('status', 'diproses')->count(),
             'pr_ditolak' => PurchaseRequest::terkirim()->where('status', 'ditolak')->count(),
+            // PR yang sudah disetujui lengkap (3 approval) dan masih ada barang yang belum ditangani = "to-do" gudang.
+            'pr_siap_diproses' => PurchaseRequest::terkirim()
+                ->whereIn('status', ['menunggu_diproses', 'diproses'])
+                ->whereHas('approvals', fn ($q) => $q->where('status', 'disetujui'), '=', 3)
+                ->whereHas('items', fn ($q) => $q->whereNull('sumber'))
+                ->count(),
         ];
         $poStats = [
             'po_berjalan' => PurchaseOrder::aktif()->count(),
             'pengiriman_berjalan' => GoodsDelivery::whereIn('status', ['dikirim_ke_kapal', 'menunggu_konfirmasi'])->count(),
             'total_item_stok' => Stock::count(),
+            'stok_habis' => Stock::where('qty', 0)->count(),
+            'retur_menunggu' => GoodsReturn::where('status', 'menunggu')->count(),
         ];
         $recentPR = PurchaseRequest::with('user')->aktif()->terkirim()->latest()->take(5)->get();
         $recentPO = PurchaseOrder::with(['vendor', 'purchaseRequest', 'items.vendor'])->aktif()->latest()->take(5)->get();

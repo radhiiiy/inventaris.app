@@ -113,7 +113,7 @@
                             <button type="button" class="btn btn-sm btn-outline-danger" data-bs-toggle="modal" data-bs-target="#tolakApprovalModal">
                                 <i class="bi bi-x-circle"></i> Tolak
                             </button>
-                        @elseif(auth()->user()->roleApproval() === $approval->role && $approval->status !== 'menunggu')
+                        @elseif(auth()->user()->roleApproval() === $approval->role && $approval->status !== 'menunggu' && $purchaseRequest->purchaseOrders->isEmpty() && $purchaseRequest->goodsDeliveries->isEmpty())
                             <form method="POST" action="{{ route('purchase-requests.revert-approval', $purchaseRequest) }}" class="d-inline"
                                 onsubmit="return confirm('Kembalikan keputusan approval ini ke Menunggu?');">
                                 @csrf
@@ -166,26 +166,34 @@
 
 <div class="card mb-4">
     <div class="card-header bg-white fw-semibold">Surat Permintaan Barang</div>
+    @php $bisaProses = auth()->user()->canExecuteWarehouseFlow() && $purchaseRequest->bisaDiproses(); @endphp
+    @if($bisaProses)
+        {{-- Form kirim langsung diletakkan di LUAR tabel (HTML valid); checkbox di tabel terhubung lewat atribut form="..." --}}
+        <form method="POST" action="{{ route('purchase-requests.kirim-langsung', $purchaseRequest) }}" id="kirimLangsungForm" class="d-none">@csrf</form>
+    @endif
     <div class="table-responsive">
         <table class="table mb-0 align-middle">
             <thead class="table-light">
                 <tr>
-                    @if(auth()->user()->canExecuteWarehouseFlow() && $purchaseRequest->status == 'menunggu_diproses')
-                    <th style="width:30px"></th>
+                    @if($bisaProses)
+                    <th style="width:30px">
+                        <input type="checkbox" id="pilihSemuaStok" class="form-check-input" title="Pilih semua barang yang stoknya cukup">
+                    </th>
                     @endif
                     <th>Nama Barang</th><th>Part Number</th><th>Kode Barang (Dikapal)</th><th>Qty</th><th>Satuan</th><th>Keterangan</th><th>Stok Gudang</th><th>Sumber</th>
                 </tr>
             </thead>
             <tbody>
-                @if(auth()->user()->canExecuteWarehouseFlow() && $purchaseRequest->status == 'menunggu_diproses')
-                <form method="POST" action="{{ route('purchase-requests.kirim-langsung', $purchaseRequest) }}" id="kirimLangsungForm">
-                @csrf
-                @endif
                 @foreach($purchaseRequest->items as $item)
-                @php $stok = $stockMap[$item->nama_barang . '|' . ($item->part_number ?? '')] ?? null; @endphp
+                @php $stok = $stockMap[\App\Models\Stock::kunciBarang($item->nama_barang, $item->part_number)] ?? null; @endphp
                 <tr>
-                    @if(auth()->user()->canExecuteWarehouseFlow() && $purchaseRequest->status == 'menunggu_diproses')
-                    <td><input type="checkbox" name="item_ids[]" value="{{ $item->id }}" form="kirimLangsungForm" @disabled(!$stok || $stok->qty < $item->qty)></td>
+                    @if($bisaProses)
+                    <td>
+                        {{-- Hanya barang yang BELUM ditangani dan stoknya cukup yang bisa dikirim langsung --}}
+                        @if(!$item->sumber)
+                        <input type="checkbox" class="form-check-input pilih-stok" name="item_ids[]" value="{{ $item->id }}" form="kirimLangsungForm" @disabled(!$stok || $stok->qty < $item->qty)>
+                        @endif
+                    </td>
                     @endif
                     <td>{{ $item->nama_barang }}</td>
                     <td>{{ $item->part_number ?: '-' }}</td>
@@ -211,8 +219,8 @@
         </table>
     </div>
 
-    @if(auth()->user()->canExecuteWarehouseFlow() && $purchaseRequest->status == 'menunggu_diproses')
-    <div class="card-footer bg-white d-flex gap-2">
+    @if($bisaProses)
+    <div class="card-footer bg-white d-flex gap-2 flex-wrap align-items-center">
         @if($purchaseRequest->isFullyApproved())
         <button type="submit" form="kirimLangsungForm" class="btn btn-success btn-sm">
             <i class="bi bi-box-arrow-right"></i> Kirim Langsung dari Stok Gudang (item tercentang)
@@ -225,7 +233,7 @@
         @endif
         @if($purchaseRequest->isFullyApproved())
         <a href="{{ route('purchase-orders.create', ['purchase_request_id' => $purchaseRequest->id]) }}" class="btn btn-warning btn-sm">
-            <i class="bi bi-file-earmark-plus"></i> Buat Purchase Order (stok tidak tersedia)
+            <i class="bi bi-file-earmark-plus"></i> Buat Purchase Order untuk barang yang belum ditangani
         </a>
         @else
         <button type="button" class="btn btn-warning btn-sm" disabled
@@ -233,7 +241,17 @@
             <i class="bi bi-file-earmark-plus"></i> Buat Purchase Order (menunggu approval {{ $purchaseRequest->ringkasanApproval() }})
         </button>
         @endif
+        <small class="text-muted ms-auto">Barang yang sudah dikirim dari stok / masuk PO tidak ikut lagi. Sisa barang tetap bisa diproses.</small>
     </div>
+    <script>
+        (function () {
+            var semua = document.getElementById('pilihSemuaStok');
+            if (!semua) return;
+            semua.addEventListener('change', function () {
+                document.querySelectorAll('.pilih-stok:not(:disabled)').forEach(function (c) { c.checked = semua.checked; });
+            });
+        })();
+    </script>
     @endif
 </div>
 

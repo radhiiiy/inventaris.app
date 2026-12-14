@@ -111,10 +111,13 @@ Route::middleware('auth')->group(function () {
         Route::get('/stocks', [StockController::class, 'index'])->name('stocks.index');
         Route::get('/stocks/create', [StockController::class, 'create'])->name('stocks.create');
         Route::post('/stocks', [StockController::class, 'store'])->name('stocks.store');
+        Route::get('/stocks/export', [StockController::class, 'export'])->name('stocks.export');
+        Route::get('/stocks/{stock}', [StockController::class, 'show'])->name('stocks.show');
         Route::patch('/stocks/{stock}', [StockController::class, 'update'])->name('stocks.update');
 
         Route::get('/vendors', [VendorController::class, 'index'])->name('vendors.index');
         Route::post('/vendors', [VendorController::class, 'store'])->name('vendors.store');
+        Route::patch('/vendors/{vendor}', [VendorController::class, 'update'])->name('vendors.update');
 
         Route::get('/laporan', [LaporanController::class, 'index'])->name('laporan.index');
     });

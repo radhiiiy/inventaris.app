@@ -6,7 +6,9 @@ use App\Models\GoodsReturn;
 use App\Models\Stock;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
+use App\Exceptions\StokTidakCukupException;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 
 class GoodsReturnController extends Controller
 {
@@ -49,6 +51,10 @@ class GoodsReturnController extends Controller
         $data = $request->validate(['catatan_tindak_lanjut' => ['nullable', 'string', 'max:500']]);
 
         DB::transaction(function () use ($goodsReturn, $user, $data) {
+            // Kunci & cek ulang status supaya klik ganda tidak menambah stok dua kali.
+            $goodsReturn = GoodsReturn::whereKey($goodsReturn->id)->lockForUpdate()->firstOrFail();
+            abort_unless($goodsReturn->status === 'menunggu', 409, 'Retur ini sudah ditindaklanjuti.');
+
             // Ambil part number dari baris surat jalan terkait (kalau ada) supaya retur
             // masuk ke baris stok yang tepat - bukan tertumpuk ke barang lain yang
             // kebetulan namanya sama tapi part number-nya beda.
@@ -81,11 +87,23 @@ class GoodsReturnController extends Controller
         abort_unless($goodsReturn->status === 'selesai', 409, 'Retur ini masih berstatus menunggu.');
 
         DB::transaction(function () use ($goodsReturn) {
+            $goodsReturn = GoodsReturn::whereKey($goodsReturn->id)->lockForUpdate()->firstOrFail();
+            abort_unless($goodsReturn->status === 'selesai', 409, 'Retur ini masih berstatus menunggu.');
+
             $partNumber = optional($goodsReturn->goodsDeliveryItem)->part_number;
             $stock = Stock::cari($goodsReturn->nama_barang, $partNumber);
-            if ($stock) {
+
+            if (!$stock) {
+                throw ValidationException::withMessages(['retur' => "Stok \"{$goodsReturn->nama_barang}\" tidak ditemukan, konfirmasi retur tidak bisa dibatalkan."]);
+            }
+
+            try {
                 $stock->kurangi($goodsReturn->qty_lebih, 'goods_return_revert', $goodsReturn->id,
                     'Undo konfirmasi retur ' . $goodsReturn->nama_barang);
+            } catch (StokTidakCukupException $e) {
+                throw ValidationException::withMessages([
+                    'retur' => "Konfirmasi retur tidak bisa dibatalkan: barang hasil retur ini sudah terpakai (stok \"{$goodsReturn->nama_barang}\" tersisa {$e->tersedia}, perlu {$e->dibutuhkan}).",
+                ]);
             }
 
             $goodsReturn->update([

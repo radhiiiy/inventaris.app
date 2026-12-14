@@ -11,6 +11,7 @@ use App\Models\StatusLog;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 
 class GoodsDeliveryController extends Controller
 {
@@ -45,7 +46,13 @@ class GoodsDeliveryController extends Controller
             ->reject(fn ($item) => $item->sudahLengkapTerkirim())
             ->values();
 
-        return view('goods_deliveries.create', compact('purchaseOrder', 'itemsSiapDikirim'));
+        // Stok gudang nyata per barang (stok dipakai bersama semua PO/pengiriman), supaya user langsung
+        // tahu berapa yang benar-benar bisa dikirim dan tidak kena error "stok tidak cukup" saat simpan.
+        $stokMap = $itemsSiapDikirim->mapWithKeys(
+            fn ($item) => [$item->id => (int) (Stock::cari($item->nama_barang, $item->part_number)?->qty ?? 0)]
+        );
+
+        return view('goods_deliveries.create', compact('purchaseOrder', 'itemsSiapDikirim', 'stokMap'));
     }
 
     // Kirim barang ke kapal - boleh sebagian (parsial), sisanya tetap tercatat & mengingatkan
@@ -103,10 +110,15 @@ class GoodsDeliveryController extends Controller
 
                 $adaYangDikirim = true;
 
+                // Stok gudang dipakai bersama oleh semua PO & pengiriman langsung. Kalau stok sudah terpakai
+                // untuk keperluan lain, pengiriman dibatalkan dengan pesan jelas (bukan error 500).
                 $stock = Stock::cari($poItem->nama_barang, $poItem->part_number);
-                if ($stock) {
-                    $stock->kurangi($qtyKirim, 'goods_delivery', $delivery->id, 'Kirim ke kapal untuk ' . $purchaseOrder->purchaseRequest->kode);
+                if (!$stock) {
+                    throw ValidationException::withMessages([
+                        'items' => "Barang \"{$poItem->nama_barang}\" tidak ditemukan di stok gudang, jadi tidak bisa dikirim. Periksa halaman Gudang.",
+                    ]);
                 }
+                $stock->kurangi($qtyKirim, 'goods_delivery', $delivery->id, 'Kirim ke kapal untuk ' . $purchaseOrder->purchaseRequest->kode);
 
                 $delivery->items()->create([
                     'purchase_order_item_id' => $poItem->id,
@@ -120,13 +132,15 @@ class GoodsDeliveryController extends Controller
             }
 
             if (!$adaYangDikirim) {
-                abort(422, 'Tidak ada barang yang dikirim. Isi minimal 1 qty pengiriman.');
+                throw ValidationException::withMessages([
+                    'items' => 'Tidak ada barang yang dikirim. Isi minimal 1 qty pengiriman (maksimal sebesar stok yang sudah diterima gudang).',
+                ]);
             }
 
             // PO terkunci di status "dikirim_ke_kapal" selama masih ada proses pengiriman berjalan.
             // Statusnya baru berubah jadi Draft/Selesai setelah SEMUA item lengkap terkirim & dikonfirmasi kapal.
             $locked->update(['status' => 'dikirim_ke_kapal']);
-            $purchaseOrder->purchaseRequest()->update(['status' => 'diproses']);
+            $purchaseOrder->purchaseRequest()->where('status', '!=', 'diproses')->update(['status' => 'diproses']);
 
             return $delivery;
         });
@@ -231,6 +245,10 @@ class GoodsDeliveryController extends Controller
             'Konfirmasi ini belum bisa diapprove - Surat Jalan bertanda tangan belum diupload oleh pembuat PR.');
 
         DB::transaction(function () use ($goodsDelivery, $user) {
+            // Kunci & cek ulang status di dalam transaksi supaya klik ganda tidak memproses dua kali.
+            $goodsDelivery = GoodsDelivery::whereKey($goodsDelivery->id)->lockForUpdate()->firstOrFail();
+            abort_if($goodsDelivery->status !== 'menunggu_konfirmasi', 409, 'Konfirmasi ini sudah diproses sebelumnya.');
+
             StatusLog::catat(GoodsDelivery::class, $goodsDelivery->id, 'menunggu_konfirmasi', 'selesai', 'maju', "Konfirmasi diterima kapal diapprove oleh {$user->name}");
 
             $goodsDelivery->update([
@@ -281,15 +299,34 @@ class GoodsDeliveryController extends Controller
             'Pengiriman ini tidak bisa dibatalkan (mungkin sudah dikonfirmasi diterima kapal).');
 
         DB::transaction(function () use ($goodsDelivery) {
+            // Kunci & cek ulang status di dalam transaksi supaya klik ganda tidak mengembalikan stok dua kali.
+            $goodsDelivery = GoodsDelivery::whereKey($goodsDelivery->id)->lockForUpdate()->firstOrFail();
+            abort_if($goodsDelivery->status !== 'dikirim_ke_kapal', 409, 'Pengiriman ini sudah dibatalkan / diproses sebelumnya.');
+
             $goodsDelivery->load('items.purchaseOrderItem', 'purchaseOrder');
+            $pr = $goodsDelivery->purchaseRequest()->with('items')->first();
+            $langsung = is_null($goodsDelivery->purchase_order_id);
 
             foreach ($goodsDelivery->items as $item) {
-                $stock = Stock::cari($item->nama_barang, $item->part_number);
-                if ($stock) {
-                    $stock->tambah($item->qty, 'goods_delivery_revert', $goodsDelivery->id, 'Batal kirim ke kapal (undo) ' . $goodsDelivery->kode);
-                }
+                // Stok dikembalikan; kalau barisnya (nama + part number) tidak ada lagi, dibuat ulang.
+                $stock = Stock::firstOrCreate(
+                    ['nama_barang' => $item->nama_barang, 'part_number' => Stock::normalizePartNumber($item->part_number)],
+                    ['satuan' => $item->satuan, 'qty' => 0]
+                );
+                $stock->tambah($item->qty, 'goods_delivery_revert', $goodsDelivery->id, 'Batal kirim ke kapal (undo) ' . $goodsDelivery->kode);
+
                 if ($item->purchaseOrderItem) {
-                    $item->purchaseOrderItem->decrement('qty_terkirim', $item->qty);
+                    $item->purchaseOrderItem->update([
+                        'qty_terkirim' => max(0, $item->purchaseOrderItem->qty_terkirim - $item->qty),
+                    ]);
+                }
+
+                // Pengiriman langsung dari stok: item PR kembali "belum diproses" supaya bisa dikirim ulang / dipesan lewat PO.
+                if ($langsung && $pr) {
+                    $pr->items()->where('sumber', 'stok_gudang')
+                        ->where('nama_barang', $item->nama_barang)
+                        ->where('part_number', Stock::normalizePartNumber($item->part_number))
+                        ->update(['sumber' => null]);
                 }
             }
 
@@ -299,12 +336,21 @@ class GoodsDeliveryController extends Controller
             $goodsDelivery->items()->delete();
             $goodsDelivery->delete();
 
-            // Kalau PO ini sudah tidak ada barang yang terkirim sama sekali, kembalikan status ke "Dikirim ke Gudang"
+            // Kalau PO ini sudah tidak ada barang yang terkirim sama sekali, status dikembalikan ke tahap
+            // sebelum pengiriman: "Barang Diterima" kalau gudang sudah menerima barang, selain itu "Dikirim ke Gudang".
             if ($po) {
                 $po->refresh()->load('items');
                 if ($po->items->every(fn ($i) => $i->qty_terkirim <= 0) && $po->status === 'dikirim_ke_kapal') {
-                    $po->update(['status' => 'dikirim_ke_gudang']);
+                    $kembali = $po->items->contains(fn ($i) => $i->qty_diterima > 0) ? 'barang_diterima' : 'dikirim_ke_gudang';
+                    StatusLog::catat(PurchaseOrder::class, $po->id, $po->status, $kembali, 'revert', 'Undo kirim ke kapal');
+                    $po->update(['status' => $kembali]);
                 }
+            }
+
+            // PR yang tadinya hanya berjalan lewat pengiriman langsung kembali ke "menunggu diproses".
+            if ($pr && $pr->status === 'diproses' && !$pr->purchaseOrders()->exists() && !$pr->goodsDeliveries()->exists()) {
+                StatusLog::catat(PurchaseRequest::class, $pr->id, 'diproses', 'menunggu_diproses', 'revert', 'Undo kirim ke kapal');
+                $pr->update(['status' => 'menunggu_diproses']);
             }
         });
 
@@ -321,6 +367,8 @@ class GoodsDeliveryController extends Controller
         // Khusus akun approval (DPA/Kapten/Kepala Cabang) & admin - lihat User::canRevertKonfirmasiTerima().
         abort_unless(Auth::user()->canRevertKonfirmasiTerima(), 403);
         abort_unless($goodsDelivery->status === 'selesai', 409, 'Pengiriman ini belum diapprove konfirmasi diterima kapal.');
+        abort_if($goodsDelivery->returns()->exists(), 409,
+            'Approve konfirmasi tidak bisa dibatalkan karena sudah ada laporan retur untuk pengiriman ini. Selesaikan / batalkan retur-nya dulu.');
 
         DB::transaction(function () use ($goodsDelivery) {
             StatusLog::catat(GoodsDelivery::class, $goodsDelivery->id, $goodsDelivery->status, 'menunggu_konfirmasi', 'revert', 'Undo approve konfirmasi diterima kapal');
@@ -364,29 +412,34 @@ class GoodsDeliveryController extends Controller
         ]);
 
         $itemTerkirim = $goodsDelivery->items()->whereKey($data['goods_delivery_item_id'])->first();
-        abort_unless($itemTerkirim, 422, 'Barang tidak ditemukan pada surat jalan ini.');
-
-        // Qty retur tidak boleh melebihi qty barang yang tercatat dikirim di surat jalan ini,
-        // dikurangi qty yang sudah pernah dilaporkan retur sebelumnya untuk baris barang yang sama persis.
-        $sudahDilaporkan = $goodsDelivery->returns()->where('goods_delivery_item_id', $itemTerkirim->id)->sum('qty_lebih');
-        $sisaBolehRetur = max(0, $itemTerkirim->qty - $sudahDilaporkan);
-
-        if ($data['qty_lebih'] > $sisaBolehRetur) {
-            return back()->withInput()->withErrors([
-                'qty_lebih' => "Qty retur untuk \"{$itemTerkirim->nama_barang}\" tidak boleh melebihi qty yang dikirim ({$itemTerkirim->qty} {$itemTerkirim->satuan}). Sisa yang masih bisa dilaporkan: {$sisaBolehRetur} {$itemTerkirim->satuan}.",
-            ]);
+        if (!$itemTerkirim) {
+            throw ValidationException::withMessages(['goods_delivery_item_id' => 'Barang tidak ditemukan pada surat jalan ini.']);
         }
 
-        $retur = GoodsReturn::create([
-            'goods_delivery_id' => $goodsDelivery->id,
-            'goods_delivery_item_id' => $itemTerkirim->id,
-            'nama_barang' => $itemTerkirim->nama_barang,
-            'satuan' => $itemTerkirim->satuan,
-            'qty_lebih' => $data['qty_lebih'],
-            'alasan' => $data['alasan'] ?? null,
-            'status' => 'menunggu',
-            'dilaporkan_oleh' => $user->id,
-        ]);
+        // Dikunci per baris barang supaya dua laporan bersamaan tidak sama-sama lolos cek sisa.
+        $retur = DB::transaction(function () use ($goodsDelivery, $itemTerkirim, $data, $user) {
+            $itemTerkirim = $goodsDelivery->items()->whereKey($itemTerkirim->id)->lockForUpdate()->first();
+
+            $sudahDilaporkan = $goodsDelivery->returns()->where('goods_delivery_item_id', $itemTerkirim->id)->sum('qty_lebih');
+            $sisaBolehRetur = max(0, $itemTerkirim->qty - $sudahDilaporkan);
+
+            if ($data['qty_lebih'] > $sisaBolehRetur) {
+                throw ValidationException::withMessages([
+                    'qty_lebih' => "Qty retur untuk \"{$itemTerkirim->nama_barang}\" tidak boleh melebihi qty yang dikirim ({$itemTerkirim->qty} {$itemTerkirim->satuan}). Sisa yang masih bisa dilaporkan: {$sisaBolehRetur} {$itemTerkirim->satuan}.",
+                ]);
+            }
+
+            return GoodsReturn::create([
+                'goods_delivery_id' => $goodsDelivery->id,
+                'goods_delivery_item_id' => $itemTerkirim->id,
+                'nama_barang' => $itemTerkirim->nama_barang,
+                'satuan' => $itemTerkirim->satuan,
+                'qty_lebih' => $data['qty_lebih'],
+                'alasan' => $data['alasan'] ?? null,
+                'status' => 'menunggu',
+                'dilaporkan_oleh' => $user->id,
+            ]);
+        });
 
         return back()->with('success', "Retur barang lebih untuk \"{$retur->nama_barang}\" berhasil dilaporkan dan menunggu ditindaklanjuti gudang/admin.");
     }

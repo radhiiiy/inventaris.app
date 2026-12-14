@@ -47,10 +47,11 @@
                 </thead>
                 <tbody>
                 @foreach($itemsSiapDikirim as $item)
-                    @php $siap = $item->siapDikirim(); @endphp
+                    @php $stokGudang = $stokMap[$item->id] ?? 0; $siap = min($item->siapDikirim(), $stokGudang); @endphp
                     <tr>
                         <td>
                             {{ $item->nama_barang }}
+                            @if($item->part_number)<div class="small text-muted">PN: {{ $item->part_number }}</div>@endif
                             <input type="hidden" name="items[{{ $loop->index }}][id]" value="{{ $item->id }}">
                         </td>
                         <td>{{ $item->vendor->nama ?? '-' }}</td>
@@ -62,6 +63,9 @@
                                 <span class="badge bg-success">{{ $siap }} {{ $item->satuan }}</span>
                             @else
                                 <span class="badge bg-secondary">Belum ada</span>
+                            @endif
+                            @if($stokGudang < $item->siapDikirim())
+                                <div class="small text-danger">Stok gudang hanya {{ $stokGudang }} {{ $item->satuan }} (sebagian sudah terpakai)</div>
                             @endif
                         </td>
                         <td>

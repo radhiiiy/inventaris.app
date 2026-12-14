@@ -27,6 +27,7 @@
                     <tr>
                         <td>
                             {{ $item->nama_barang }}
+                            @if($item->part_number)<div class="small text-muted">PN: {{ $item->part_number }}</div>@endif
                             <input type="hidden" name="items[{{ $loop->index }}][id]" value="{{ $item->id }}">
                         </td>
                         <td>{{ $item->vendor->nama ?? '-' }}</td>

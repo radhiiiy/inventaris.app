@@ -4,8 +4,16 @@
 @section('content')
     <div class="d-flex justify-content-between align-items-center mb-4">
         <h4 class="mb-0">Stok Gudang</h4>
-        <a href="{{ route('stocks.create') }}" class="btn btn-primary"><i class="bi bi-plus-circle"></i> Tambah Barang
-            Manual</a>
+        <div class="d-flex gap-2">
+            <a href="{{ route('stocks.export', request()->only(['q', 'stok'])) }}" class="btn btn-outline-success"><i class="bi bi-file-earmark-spreadsheet"></i> Ekspor CSV</a>
+            <a href="{{ route('stocks.create') }}" class="btn btn-primary"><i class="bi bi-plus-circle"></i> Tambah Barang Manual</a>
+        </div>
+    </div>
+
+    <div class="d-flex gap-2 flex-wrap mb-3">
+        <a href="{{ route('stocks.index', request()->only('q')) }}" class="badge text-decoration-none bg-{{ !request('stok') ? 'primary' : 'secondary' }} fs-6 fw-normal">Semua ({{ $ringkasan['total'] }})</a>
+        <a href="{{ route('stocks.index', array_merge(request()->only('q'), ['stok' => 'tersedia'])) }}" class="badge text-decoration-none bg-{{ request('stok') === 'tersedia' ? 'success' : 'secondary' }} fs-6 fw-normal">Tersedia ({{ $ringkasan['tersedia'] }})</a>
+        <a href="{{ route('stocks.index', array_merge(request()->only('q'), ['stok' => 'habis'])) }}" class="badge text-decoration-none bg-{{ request('stok') === 'habis' ? 'danger' : 'secondary' }} fs-6 fw-normal">Habis ({{ $ringkasan['habis'] }})</a>
     </div>
 
     <div class="card mb-3">
@@ -15,7 +23,9 @@
                     <input type="text" name="q" class="form-control form-control-sm"
                         placeholder="Cari nama barang / part number..." value="{{ request('q') }}">
                 </div>
+                @if(request('stok'))<input type="hidden" name="stok" value="{{ request('stok') }}">@endif
                 <div class="col-auto"><button class="btn btn-sm btn-outline-primary">Cari</button></div>
+                @if(request('q'))<div class="col-auto"><a href="{{ route('stocks.index', request()->only('stok')) }}" class="btn btn-sm btn-link">Reset</a></div>@endif
             </form>
         </div>
     </div>
@@ -30,8 +40,9 @@
                         <th>Kode Barang (Dikapal)</th>
                         <th>Satuan</th>
                         <th>Qty</th>
+                        <th style="width:90px">Riwayat</th>
                         @if (auth()->user()->isAdmin())
-                            <th style="width:320px">Aksi</th>
+                            <th style="width:220px">Koreksi Qty</th>
                         @endif
                     </tr>
                 </thead>
@@ -45,6 +56,7 @@
                             <td><span
                                     class="badge bg-{{ $stock->qty > 0 ? 'success' : 'danger' }}">{{ $stock->qty }}</span>
                             </td>
+                            <td><a href="{{ route('stocks.show', $stock) }}" class="btn btn-sm btn-outline-secondary"><i class="bi bi-clock-history"></i> Kartu</a></td>
                             @if (auth()->user()->isAdmin())
                                 <td>
                                     <form method="POST" action="{{ route('stocks.update', $stock) }}" class="d-flex gap-1">
@@ -58,7 +70,7 @@
                         </tr>
                     @empty
                         <tr>
-                            <td colspan="6" class="text-center text-muted py-4">Belum ada data stok.</td>
+                            <td colspan="8" class="text-center text-muted py-4">{{ request('q') || request('stok') ? 'Tidak ada barang yang cocok dengan filter.' : 'Belum ada data stok.' }}</td>
                         </tr>
                     @endforelse
                 </tbody>

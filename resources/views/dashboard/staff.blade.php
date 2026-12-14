@@ -2,11 +2,33 @@
 @section('title', 'Dashboard')
 
 @section('content')
-    <h4 class="mb-4">Dashboard {{ ucfirst(auth()->user()->role) }}</h4>
+    <h4 class="mb-4">Dashboard {{ auth()->user()->roleLabel() }}</h4>
+
+    {{-- Ringkasan "perlu tindakan" supaya user langsung tahu apa yang harus dikerjakan --}}
+    @if($prStats['pr_siap_diproses'] > 0 || $poStats['retur_menunggu'] > 0 || $poStats['stok_habis'] > 0)
+    <div class="alert alert-light border d-flex flex-wrap gap-3 align-items-center mb-4">
+        <strong><i class="bi bi-lightning-charge text-warning"></i> Perlu tindakan:</strong>
+        @if($prStats['pr_siap_diproses'] > 0)
+            <a href="{{ route('purchase-requests.index', ['status' => 'menunggu_diproses']) }}" class="text-decoration-none">
+                <span class="badge bg-success">{{ $prStats['pr_siap_diproses'] }}</span> PR sudah disetujui lengkap &amp; siap diproses
+            </a>
+        @endif
+        @if($poStats['retur_menunggu'] > 0)
+            <a href="{{ route('returns.index') }}" class="text-decoration-none">
+                <span class="badge bg-danger">{{ $poStats['retur_menunggu'] }}</span> retur menunggu tindak lanjut
+            </a>
+        @endif
+        @if($poStats['stok_habis'] > 0)
+            <a href="{{ route('stocks.index', ['stok' => 'habis']) }}" class="text-decoration-none">
+                <span class="badge bg-secondary">{{ $poStats['stok_habis'] }}</span> barang stok habis
+            </a>
+        @endif
+    </div>
+    @endif
 
     {{-- ===================== BAGIAN 1: PURCHASE REQUEST ===================== --}}
     <div class="d-flex align-items-center gap-2 mb-2">
-        <i class="bi fs-5 text-primary"></i>
+        <i class="bi bi-journal-text fs-5 text-primary"></i>
         <h6 class="mb-0 fw-bold text-uppercase text-primary">Informasi Purchase Request</h6>
     </div>
     <div class="row mb-3 g-3">
@@ -68,7 +90,7 @@
 
     {{-- ===================== BAGIAN 2: PURCHASE ORDER & PENGIRIMAN ===================== --}}
     <div class="d-flex align-items-center gap-2 mb-2">
-        <i class="bi fs-5 text-info"></i>
+        <i class="bi bi-truck fs-5 text-info"></i>
         <h6 class="mb-0 fw-bold text-uppercase text-info">Informasi Purchase Order &amp; Pengiriman</h6>
     </div>
     <div class="row mb-3 g-3">

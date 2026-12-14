@@ -38,6 +38,16 @@ class User extends Authenticatable
     }
 
     // 3 role approval PR: DPA, Kapten, Kepala Cabang
+    // Nama role yang enak dibaca di tampilan (kepala_cabang -> "Kepala Cabang", dpa -> "DPA").
+    public function roleLabel(): string
+    {
+        return match ($this->role) {
+            'dpa' => 'DPA',
+            'kepala_cabang' => 'Kepala Cabang',
+            default => ucfirst($this->role),
+        };
+    }
+
     public function roleApproval(): ?string
     {
         return in_array($this->role, ['dpa', 'kapten', 'kepala_cabang']) ? $this->role : null;

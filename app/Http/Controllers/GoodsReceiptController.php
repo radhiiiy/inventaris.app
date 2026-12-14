@@ -4,10 +4,12 @@ namespace App\Http\Controllers;
 
 use App\Models\GoodsReceipt;
 use App\Models\PurchaseOrder;
+use App\Models\StatusLog;
 use App\Models\Stock;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 
 class GoodsReceiptController extends Controller
 {
@@ -19,6 +21,11 @@ class GoodsReceiptController extends Controller
         abort_if($purchaseOrder->isDraft(), 403);
 
         $purchaseOrder->load('items.vendor');
+
+        if (!in_array($purchaseOrder->status, ['dikirim_ke_gudang', 'barang_diterima', 'dikirim_ke_kapal'], true)) {
+            return redirect()->route('purchase-orders.show', $purchaseOrder)
+                ->with('error', 'Barang belum bisa diterima: PO ini baru bisa diterima gudang setelah berstatus "Dikirim ke Gudang". Perbarui status PO sesuai progres vendor dulu.');
+        }
 
         $itemsSiapTerima = $purchaseOrder->items->filter(fn ($item) => !$item->isPendingVendor() && $item->sisaDiterima() > 0);
 
@@ -44,17 +51,23 @@ class GoodsReceiptController extends Controller
             'items.*.qty_terima' => ['required', 'integer', 'min:0'],
         ]);
 
-        $receipt = DB::transaction(function () use ($data, $purchaseOrder, $request) {
-            $path = null;
-            if ($request->hasFile('berita_acara')) {
-                $path = $request->file('berita_acara')->store('berita-acara', 'public');
+        $dipangkas = [];
+
+        $receipt = DB::transaction(function () use ($data, $purchaseOrder, $request, &$dipangkas) {
+            // Kunci PO supaya penerimaan bersamaan (klik ganda) tidak melebihi sisa barang.
+            $purchaseOrder = PurchaseOrder::whereKey($purchaseOrder->id)->lockForUpdate()->firstOrFail();
+
+            if (!in_array($purchaseOrder->status, ['dikirim_ke_gudang', 'barang_diterima', 'dikirim_ke_kapal'], true)) {
+                throw ValidationException::withMessages([
+                    'items' => 'Barang belum bisa diterima: PO ini baru bisa diterima gudang setelah berstatus "Dikirim ke Gudang".',
+                ]);
             }
 
             $receipt = GoodsReceipt::create([
                 'purchase_order_id' => $purchaseOrder->id,
                 'diterima_oleh' => Auth::id(),
                 'tanggal_terima' => $data['tanggal_terima'],
-                'berita_acara_path' => $path,
+                'berita_acara_path' => null,
                 'catatan' => $data['catatan'] ?? null,
             ]);
 
@@ -72,7 +85,11 @@ class GoodsReceiptController extends Controller
                     continue;
                 }
 
-                $qtyTerima = min($qtyTerima, $poItem->sisaDiterima());
+                $sisa = $poItem->sisaDiterima();
+                if ($qtyTerima > $sisa) {
+                    $dipangkas[] = "{$poItem->nama_barang} (diinput {$qtyTerima}, sisa PO {$sisa})";
+                }
+                $qtyTerima = min($qtyTerima, $sisa);
                 if ($qtyTerima <= 0) {
                     continue;
                 }
@@ -80,8 +97,7 @@ class GoodsReceiptController extends Controller
                 $adaYangDiterima = true;
 
                 // Barang dengan nama sama tapi part number berbeda dianggap barang yang
-                // berbeda (part number boleh kosong) - jadi dicocokkan berdua sekaligus,
-                // bukan hanya nama_barang, supaya tidak tertumpuk ke stok barang lain.
+                // berbeda (part number boleh kosong) - jadi dicocokkan berdua sekaligus.
                 $stock = Stock::firstOrCreate(
                     ['nama_barang' => $poItem->nama_barang, 'part_number' => Stock::normalizePartNumber($poItem->part_number)],
                     ['satuan' => $poItem->satuan, 'qty' => 0]
@@ -99,15 +115,27 @@ class GoodsReceiptController extends Controller
             }
 
             if (!$adaYangDiterima) {
-                abort(422, 'Tidak ada barang yang diterima. Isi minimal 1 qty penerimaan.');
+                throw ValidationException::withMessages([
+                    'items' => 'Tidak ada barang yang diterima. Isi minimal 1 qty penerimaan (maksimal sebesar sisa yang belum diterima).',
+                ]);
+            }
+
+            // File berita acara disimpan SETELAH semua validasi lolos, supaya tidak ada file yatim
+            // kalau penerimaan dibatalkan.
+            if ($request->hasFile('berita_acara')) {
+                $receipt->update(['berita_acara_path' => $request->file('berita_acara')->store('berita-acara', 'public')]);
             }
 
             if ($purchaseOrder->dariPR()) {
-                // PO dari PR: masih menunggu tahap kirim ke kapal (bisa jadi sebagian item masih pending vendor)
-                $purchaseOrder->update(['status' => 'barang_diterima']);
+                // Status hanya dimajukan dari "Dikirim ke Gudang"; kalau PO sudah lebih jauh
+                // (mis. sebagian sudah dikirim ke kapal) penerimaan susulan tidak memundurkan statusnya.
+                if ($purchaseOrder->status === 'dikirim_ke_gudang') {
+                    StatusLog::catat(PurchaseOrder::class, $purchaseOrder->id, $purchaseOrder->status, 'barang_diterima', 'maju', 'Barang diterima gudang');
+                    $purchaseOrder->update(['status' => 'barang_diterima']);
+                }
             } else {
-                // PO Langsung (tanpa PR): PO baru selesai (draft) kalau SEMUA item (yang sudah ada vendor)
-                // sudah lengkap diterima, dan tidak ada lagi item yang masih pending vendor.
+                // PO Langsung (tanpa PR): selesai (draft) kalau SEMUA item sudah lengkap diterima
+                // dan tidak ada lagi item yang masih pending vendor.
                 $purchaseOrder->refresh()->load('items');
                 $semuaLengkap = !$purchaseOrder->adaItemPendingVendor()
                     && $purchaseOrder->items->every(fn ($i) => $i->sudahLengkapDiterima());
@@ -124,6 +152,10 @@ class GoodsReceiptController extends Controller
         $pesan = $purchaseOrder->isDraft()
             ? 'Barang berhasil diterima & stok gudang diperbarui. PO ini tanpa PR dan sudah lengkap, otomatis selesai dan dipindah ke Draft (lihat halaman Laporan).'
             : 'Barang berhasil diterima. Stok gudang telah diperbarui.';
+
+        if ($dipangkas) {
+            $pesan .= ' Catatan: qty otomatis disesuaikan ke sisa PO untuk ' . implode('; ', $dipangkas) . '.';
+        }
 
         return redirect()->route('purchase-orders.show', $purchaseOrder)->with('success', $pesan);
     }

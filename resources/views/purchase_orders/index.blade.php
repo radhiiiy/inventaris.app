@@ -14,7 +14,14 @@
 <div class="card mb-3">
     <div class="card-body py-2">
         <form class="row gy-2 gx-2 align-items-center" method="GET">
-            @if(request('status'))<input type="hidden" name="status" value="{{ request('status') }}">@endif
+            <div class="col-auto">
+                <select name="status" class="form-select form-select-sm" onchange="this.form.submit()">
+                    <option value="">Semua Status (Aktif)</option>
+                    @foreach(['dibuat' => 'PO Dibuat', 'diterima_vendor' => 'Diterima Vendor', 'diproses_vendor' => 'Diproses Vendor', 'dikirim_ke_gudang' => 'Dikirim ke Gudang', 'barang_diterima' => 'Barang Diterima', 'dikirim_ke_kapal' => 'Dikirim ke Kapal'] as $kode => $label)
+                        <option value="{{ $kode }}" @selected(request('status') == $kode)>{{ $label }}</option>
+                    @endforeach
+                </select>
+            </div>
             <div class="col-auto">
                 <input type="text" name="q" value="{{ request('q') }}" class="form-control form-control-sm" placeholder="Cari nama vendor atau no. PO...">
             </div>

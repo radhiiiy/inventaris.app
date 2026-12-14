@@ -59,7 +59,7 @@
                 <div class="avatar">{{ strtoupper(substr(auth()->user()->name, 0, 1)) }}</div>
                 <div class="flex-fill">
                     <div class="name">{{ auth()->user()->name }}</div>
-                    <div class="role">{{ auth()->user()->role }}</div>
+                    <div class="role">{{ auth()->user()->roleLabel() }}</div>
                 </div>
             </div>
 

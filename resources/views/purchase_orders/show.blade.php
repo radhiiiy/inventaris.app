@@ -40,7 +40,7 @@
 
         @if(auth()->user()->canExecuteWarehouseFlow())
             @php $next = \App\Models\PurchaseOrder::nextStatus($purchaseOrder->status); @endphp
-            @if($next)
+            @if($next && $purchaseOrder->itemsSudahAdaVendor()->isNotEmpty())
             <form method="POST" action="{{ route('purchase-orders.update-status', $purchaseOrder) }}" class="text-center mt-3 d-inline-block me-2">
                 @csrf
                 <button class="btn btn-sm btn-primary">Update Status &rarr; {{ $steps[$next] }}</button>
@@ -53,7 +53,8 @@
                 <button class="btn btn-sm btn-outline-secondary"><i class="bi bi-arrow-counterclockwise"></i> Kembalikan Status</button>
             </form>
             @endif
-            @if($purchaseOrder->status == 'dikirim_ke_gudang' && $purchaseOrder->items->contains(fn($i) => !$i->isPendingVendor()))
+            {{-- Tombol tetap muncul selama masih ada sisa barang yang belum diterima (penerimaan sebagian / susulan) --}}
+            @if($purchaseOrder->bisaTerimaBarang())
             <div class="text-center mt-3">
                 <a href="{{ route('goods-receipts.create', $purchaseOrder) }}" class="btn btn-sm btn-success">
                     <i class="bi bi-box-seam"></i> Terima Barang (Barang Masuk)
@@ -145,7 +146,7 @@
                         <form method="POST" action="{{ route('purchase-orders.items.update-harga', [$purchaseOrder, $item]) }}" class="d-flex align-items-center gap-1">
                             @csrf
                             <span>Rp</span>
-                            <input type="number" name="harga_satuan" value="{{ $item->harga_satuan }}" min="0" step="1" class="form-control form-control-sm" style="width:110px" title="Harga bisa diubah kapan saja karena harga sewaktu-waktu bisa berubah - lalu cetak ulang PO">
+                            <input type="number" name="harga_satuan" value="{{ $item->harga_satuan }}" min="0" step="any" class="form-control form-control-sm" style="width:110px" title="Harga bisa diubah kapan saja karena harga sewaktu-waktu bisa berubah - lalu cetak ulang PO">
                             <button class="btn btn-sm btn-outline-primary" title="Simpan harga baru"><i class="bi bi-save"></i></button>
                         </form>
                         @else
@@ -170,6 +171,15 @@
                 <tr><td colspan="10" class="text-center text-muted py-3">Belum ada barang dengan vendor pada PO ini. Lihat bagian "Barang Menunggu Vendor" di bawah.</td></tr>
             @endforelse
             </tbody>
+            @php $itemBerharga = $purchaseOrder->itemsSudahAdaVendor(); @endphp
+            @if($itemBerharga->isNotEmpty())
+            <tfoot class="table-light">
+                <tr>
+                    <th colspan="6" class="text-end">Total (barang yang sudah ada vendornya)</th>
+                    <th colspan="4">Rp {{ number_format($itemBerharga->sum(fn ($i) => $i->qty * $i->harga_satuan), 0, ',', '.') }}</th>
+                </tr>
+            </tfoot>
+            @endif
         </table>
     </div>
 </div>
@@ -217,7 +227,7 @@
 @endif
 
 <datalist id="vendorOptionsShow">
-    @foreach(\App\Models\Vendor::orderBy('nama')->pluck('nama') as $namaVendor)
+    @foreach($vendorNames as $namaVendor)
         <option value="{{ $namaVendor }}">
     @endforeach
 </datalist>

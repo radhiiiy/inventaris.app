@@ -9,6 +9,7 @@ use App\Models\User;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 
 class PurchaseRequestController extends Controller
 {
@@ -16,7 +17,7 @@ class PurchaseRequestController extends Controller
     public function index(Request $request)
     {
         $user = Auth::user();
-        $query = PurchaseRequest::with(['user', 'purchaseOrders', 'goodsDeliveries'])->latest();
+        $query = PurchaseRequest::with(['user', 'approvals', 'items', 'purchaseOrders.items', 'goodsDeliveries'])->latest();
 
         if ($user->isDek()) {
             $query->where('user_id', $user->id);
@@ -151,7 +152,7 @@ class PurchaseRequestController extends Controller
 
     private function validatePrData(Request $request): array
     {
-        return $request->validate([
+        $data = $request->validate([
             'kapal' => ['required', 'string', 'max:255'],
             'departemen' => ['required', 'in:dek,mesin'],
             'keterangan' => ['nullable', 'string'],
@@ -159,10 +160,47 @@ class PurchaseRequestController extends Controller
             'items.*.nama_barang' => ['required', 'string', 'max:255'],
             'items.*.part_number' => ['nullable', 'string', 'max:100'],
             'items.*.kode_barang_dikapal' => ['nullable', 'string', 'max:100'],
-            'items.*.qty' => ['required', 'integer', 'min:1'],
+            'items.*.qty' => ['required', 'integer', 'min:1', 'max:1000000'],
             'items.*.satuan' => ['required', 'string', 'max:50'],
             'items.*.keterangan' => ['nullable', 'string'],
         ]);
+
+        $data['items'] = $this->gabungkanItemKembar($data['items']);
+
+        return $data;
+    }
+
+    // Barang yang sama (nama + part number, tanpa peduli huruf besar/kecil) yang terisi lebih dari
+    // satu baris digabung jadi satu (qty dijumlahkan). Kalau dibiarkan, penghitungan "sudah terkirim"
+    // per barang akan menghitung ganda. Satuan yang berbeda tidak bisa dijumlahkan, jadi ditolak.
+    private function gabungkanItemKembar(array $items): array
+    {
+        $hasil = [];
+
+        foreach ($items as $item) {
+            $key = Stock::kunciBarang($item['nama_barang'], $item['part_number'] ?? null);
+
+            if (!isset($hasil[$key])) {
+                $hasil[$key] = $item;
+                continue;
+            }
+
+            if (mb_strtolower(trim($hasil[$key]['satuan'])) !== mb_strtolower(trim($item['satuan']))) {
+                throw ValidationException::withMessages([
+                    'items' => "Barang \"{$item['nama_barang']}\" diisi lebih dari satu baris dengan satuan berbeda ({$hasil[$key]['satuan']} dan {$item['satuan']}). Samakan satuannya atau gabungkan menjadi satu baris.",
+                ]);
+            }
+
+            $hasil[$key]['qty'] += $item['qty'];
+
+            $ket = trim((string) ($item['keterangan'] ?? ''));
+            if ($ket !== '' && !str_contains((string) ($hasil[$key]['keterangan'] ?? ''), $ket)) {
+                $hasil[$key]['keterangan'] = trim(($hasil[$key]['keterangan'] ?? '') . '; ' . $ket, '; ');
+            }
+            $hasil[$key]['kode_barang_dikapal'] = $hasil[$key]['kode_barang_dikapal'] ?? ($item['kode_barang_dikapal'] ?? null);
+        }
+
+        return array_values($hasil);
     }
 
     public function show(PurchaseRequest $purchaseRequest)
@@ -173,7 +211,7 @@ class PurchaseRequestController extends Controller
         abort_if($purchaseRequest->isBelumDiupload() && !$user->isAdmin() && $purchaseRequest->user_id !== $user->id, 403,
             'PR ini masih draft dan belum diupload oleh pembuatnya.');
 
-        $purchaseRequest->load(['items', 'user', 'purchaseOrders.vendor', 'purchaseOrders.items.vendor', 'purchaseOrders.goodsDeliveries', 'goodsDeliveries.items']);
+        $purchaseRequest->load(['items', 'user', 'approvals', 'purchaseOrders.vendor', 'purchaseOrders.items.vendor', 'purchaseOrders.goodsDeliveries', 'goodsDeliveries.items']);
 
         // stok tersedia untuk membantu gudang/admin memutuskan cek stok.
         // Kunci pakai nama_barang + part_number karena beberapa item PR bisa punya
@@ -181,7 +219,7 @@ class PurchaseRequestController extends Controller
         // hanya dikunci nama_barang, item tersebut akan salah menampilkan stok satu sama lain.
         $stockMap = Stock::whereIn('nama_barang', $purchaseRequest->items->pluck('nama_barang'))
             ->get()
-            ->keyBy(fn ($s) => $s->nama_barang . '|' . ($s->part_number ?? ''));
+            ->keyBy(fn ($s) => Stock::kunciBarang($s->nama_barang, $s->part_number));
 
         return view('purchase_requests.show', compact('purchaseRequest', 'stockMap'));
     }
@@ -214,9 +252,22 @@ class PurchaseRequestController extends Controller
         ]);
 
         $delivery = DB::transaction(function () use ($data, $purchaseRequest, $user) {
-            $items = $purchaseRequest->items()->whereIn('id', $data['item_ids'])->get();
+            // Kunci PR dulu supaya dua request bersamaan (klik ganda) berjalan bergantian.
+            $pr = PurchaseRequest::whereKey($purchaseRequest->id)->lockForUpdate()->firstOrFail();
 
-            $delivery = $purchaseRequest->goodsDeliveries()->create([
+            abort_if($pr->isBelumDiupload() || $pr->isDitolak() || $pr->isDraft(), 409,
+                'PR ini belum diupload, sudah ditolak, atau sudah diarsipkan sehingga tidak bisa diproses.');
+
+            // Hanya item yang BELUM ditangani (belum dikirim dari stok / belum masuk PO).
+            $items = $pr->items()->whereIn('id', $data['item_ids'])->whereNull('sumber')->lockForUpdate()->get();
+
+            if ($items->isEmpty()) {
+                throw ValidationException::withMessages([
+                    'item_ids' => 'Barang yang dipilih sudah diproses sebelumnya (sudah dikirim dari stok atau sudah masuk PO).',
+                ]);
+            }
+
+            $delivery = $pr->goodsDeliveries()->create([
                 'dikirim_oleh' => $user->id,
                 'tanggal_kirim' => now()->toDateString(),
                 'status' => 'dikirim_ke_kapal',
@@ -224,9 +275,15 @@ class PurchaseRequestController extends Controller
 
             foreach ($items as $item) {
                 $stock = Stock::cari($item->nama_barang, $item->part_number);
-                if ($stock && $stock->qty >= $item->qty) {
-                    $stock->kurangi($item->qty, 'goods_delivery', $delivery->id, 'Kirim langsung ke kapal untuk ' . $purchaseRequest->kode);
+
+                if (!$stock) {
+                    throw ValidationException::withMessages([
+                        'item_ids' => "Barang \"{$item->nama_barang}\" tidak ada di stok gudang, jadi tidak bisa dikirim langsung. Buat Purchase Order untuk barang ini.",
+                    ]);
                 }
+
+                // Melempar StokTidakCukupException (ditangkap global) kalau stok kurang -> seluruh transaksi di-rollback.
+                $stock->kurangi($item->qty, 'goods_delivery', $delivery->id, 'Kirim langsung ke kapal untuk ' . $pr->kode);
 
                 $delivery->items()->create([
                     'nama_barang' => $item->nama_barang,
@@ -238,7 +295,10 @@ class PurchaseRequestController extends Controller
                 $item->update(['sumber' => 'stok_gudang']);
             }
 
-            $purchaseRequest->update(['status' => 'diproses']);
+            if ($pr->status !== 'diproses') {
+                StatusLog::catat(PurchaseRequest::class, $pr->id, $pr->status, 'diproses', 'maju', 'Kirim langsung dari stok gudang');
+                $pr->update(['status' => 'diproses']);
+            }
 
             return $delivery;
         });
@@ -253,6 +313,7 @@ class PurchaseRequestController extends Controller
     {
         $user = Auth::user();
         abort_unless($user->isApprover(), 403, 'Anda tidak memiliki akses approval.');
+        abort_if($purchaseRequest->isBelumDiupload(), 409, 'PR ini masih draft dan belum diupload oleh pembuatnya.');
         abort_if($purchaseRequest->isDitolak(), 409, 'PR ini sudah ditolak dan terkunci, tidak bisa disetujui lagi.');
 
         $approval = $purchaseRequest->approvalUntukRole($user->roleApproval());
@@ -278,6 +339,7 @@ class PurchaseRequestController extends Controller
     {
         $user = Auth::user();
         abort_unless($user->isApprover(), 403, 'Anda tidak memiliki akses approval.');
+        abort_if($purchaseRequest->isBelumDiupload(), 409, 'PR ini masih draft dan belum diupload oleh pembuatnya.');
         abort_if($purchaseRequest->isDitolak(), 409, 'PR ini sudah ditolak dan terkunci sebelumnya.');
 
         $approval = $purchaseRequest->approvalUntukRole($user->roleApproval());
@@ -320,6 +382,8 @@ class PurchaseRequestController extends Controller
         $approval = $purchaseRequest->approvalUntukRole($user->roleApproval());
         abort_unless($approval, 404);
         abort_unless($approval->status !== 'menunggu', 409, 'Belum ada keputusan untuk dikembalikan.');
+        abort_if($purchaseRequest->sudahAdaProses(), 409,
+            'Keputusan approval tidak bisa dikembalikan karena PR ini sudah diproses (sudah ada PO atau pengiriman).');
 
         DB::transaction(function () use ($approval, $purchaseRequest) {
             $approval->update([
@@ -329,9 +393,9 @@ class PurchaseRequestController extends Controller
                 'diputuskan_at' => null,
             ]);
 
-            // Kalau PR sempat terkunci otomatis karena ditolak semua approval, dan salah satu
-            // approval ini dikembalikan lagi ke "menunggu", buka kembali kunci PR-nya.
-            if ($purchaseRequest->isDitolak()) {
+            // PR yang terkunci karena penolakan baru dibuka kembali kalau TIDAK ada lagi approval lain
+            // yang menolak (mis. DPA masih menolak walau Kapten membatalkan keputusannya).
+            if ($purchaseRequest->isDitolak() && !$purchaseRequest->adaApprovalDitolak()) {
                 StatusLog::catat(PurchaseRequest::class, $purchaseRequest->id, $purchaseRequest->status, 'menunggu_diproses', 'revert', 'Undo penolakan approval - PR dibuka kembali');
 
                 $purchaseRequest->update([

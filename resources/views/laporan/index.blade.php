@@ -5,6 +5,24 @@
 <h4 class="mb-1">Laporan</h4>
 <p class="text-muted mb-4">Monitoring Purchase Order &amp; Purchase Request yang masih berjalan, serta Draft (PO/PR yang sudah selesai / diarsipkan).</p>
 
+<form method="GET" class="card card-body py-2 mb-3">
+    <div class="row g-2 align-items-end">
+        <div class="col-auto">
+            <label class="form-label small mb-0">Dari tanggal</label>
+            <input type="date" name="dari" value="{{ $dari }}" class="form-control form-control-sm">
+        </div>
+        <div class="col-auto">
+            <label class="form-label small mb-0">Sampai tanggal</label>
+            <input type="date" name="sampai" value="{{ $sampai }}" class="form-control form-control-sm">
+        </div>
+        <div class="col-auto d-flex gap-2">
+            <button class="btn btn-sm btn-outline-primary"><i class="bi bi-funnel"></i> Terapkan</button>
+            @if($dari || $sampai)<a href="{{ route('laporan.index') }}" class="btn btn-sm btn-link">Reset</a>@endif
+        </div>
+        @error('sampai')<div class="col-12 text-danger small">{{ $message }}</div>@enderror
+    </div>
+</form>
+
 <ul class="nav nav-tabs mb-3" id="laporanTab" role="tablist">
     <li class="nav-item" role="presentation">
         <button class="nav-link active" id="po-tab" data-bs-toggle="tab" data-bs-target="#po-pane" type="button" role="tab">
@@ -149,4 +167,20 @@
     </div>
 
 </div>
+@endsection
+
+@section('scripts')
+<script>
+    // Ingat tab yang sedang dibuka: setelah pindah halaman (paginator) atau reload, tab yang sama tetap aktif.
+    (function () {
+        var tombol = {};
+        document.querySelectorAll('#laporanTab [data-bs-target]').forEach(function (b) {
+            tombol[b.getAttribute('data-bs-target')] = b;
+            b.addEventListener('shown.bs.tab', function () {
+                history.replaceState(null, '', location.pathname + location.search + b.getAttribute('data-bs-target'));
+            });
+        });
+        if (tombol[location.hash]) { tombol[location.hash].click(); }
+    })();
+</script>
 @endsection

@@ -2,7 +2,7 @@
 @section('title', 'Dashboard Approval')
 
 @section('content')
-    <h4 class="mb-4">Dashboard Approval - {{ ucfirst(str_replace('_', ' ', auth()->user()->role)) }}</h4>
+    <h4 class="mb-4">Dashboard Approval - {{ auth()->user()->roleLabel() }}</h4>
 
     {{-- ===================== BAGIAN 1: PURCHASE REQUEST (fokus utama approval) ===================== --}}
     <div class="d-flex align-items-center gap-2 mb-2">

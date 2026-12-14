@@ -119,7 +119,8 @@
     @php
         $prItemsForJs = [];
         if ($purchaseRequest) {
-            foreach ($purchaseRequest->items as $i) {
+            // Hanya barang yang BELUM ditangani (belum dikirim dari stok / belum masuk PO) - supaya tidak terpesan dua kali.
+            foreach ($purchaseRequest->itemsBelumDiproses() as $i) {
                 $prItemsForJs[] = [
                     'nama_barang' => $i->nama_barang,
                     'part_number' => $i->part_number,
@@ -205,6 +206,15 @@
 
     if (!isLocked) {
         asalRadios.forEach(r => r.addEventListener('change', toggleAsalPo));
+
+        // Pilih PR -> halaman dimuat ulang dengan barang PR tersebut sudah terisi otomatis
+        // (sebelumnya daftar barang tetap kosong sehingga harus diketik ulang).
+        if (prSelect) {
+            prSelect.addEventListener('change', function () {
+                if (!prSelect.value) return;
+                window.location.href = @json(route('purchase-orders.create')) + '?purchase_request_id=' + encodeURIComponent(prSelect.value);
+            });
+        }
     }
     toggleAsalPo();
 </script>

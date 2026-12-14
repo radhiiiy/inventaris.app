@@ -205,6 +205,17 @@ class PurchaseOrder extends Model
         return $this->goodsReceipts()->count() === 0;
     }
 
+    // Barang hanya boleh diterima gudang setelah PO berstatus "dikirim ke gudang" (atau sesudahnya,
+    // untuk penerimaan sebagian / susulan) dan masih ada sisa barang yang belum diterima.
+    public function bisaTerimaBarang(): bool
+    {
+        if (!in_array($this->status, ['dikirim_ke_gudang', 'barang_diterima', 'dikirim_ke_kapal'], true)) {
+            return false;
+        }
+
+        return $this->items->contains(fn ($i) => !$i->isPendingVendor() && $i->sisaDiterima() > 0);
+    }
+
     // PO tanpa PR = dibuat langsung untuk mengisi stok gudang (bukan pesanan dek/kapal)
     public function dariPR(): bool
     {
